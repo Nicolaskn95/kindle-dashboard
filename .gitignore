@@ -1,0 +1,15 @@
+# Dependências
+node_modules/
+
+# Segredos locais (NUNCA versionar a URL secreta do Google Calendar!)
+.env
+.env.local
+.env.*.local
+
+# Imagem gerada localmente (o GitHub Actions publica na branch gh-pages)
+public/dashboard.png
+
+# Logs e arquivos temporários
+*.log
+.DS_Store
+Thumbs.db

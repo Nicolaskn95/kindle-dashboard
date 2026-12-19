@@ -1,0 +1,52 @@
+name: Update Kindle E-Ink Dashboard
+
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: kindle-dashboard-publish
+  cancel-in-progress: true
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Generate E-Ink dashboard PNG
+        env:
+          GCAL_ICS_URL: ${{ secrets.GCAL_ICS_URL }}
+          LAT: '-23.5015'
+          LON: '-47.4526'
+          LOCATION_NAME: 'Sorocaba, SP'
+          TZ: 'America/Sao_Paulo'
+        run: node generate.mjs
+
+      - name: Deploy public/ to gh-pages
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_branch: gh-pages
+          publish_dir: ./public
+          force_orphan: true
+          enable_jekyll: false
+          commit_message: 'chore: update dashboard.png'
