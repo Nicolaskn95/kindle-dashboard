@@ -106,12 +106,13 @@ download_dashboard() {
   esac
 
   rm -f "$TMP_IMG"
-  log "Baixando $IMAGE_URL ..."
+  FETCH_URL="${IMAGE_URL}?t=$(date +%s 2>/dev/null || echo 1)"
+  log "Baixando $FETCH_URL ..."
 
   if [ "$CURL_INSECURE" = "1" ]; then
-    curl -k -fsSL --connect-timeout 15 --max-time 45 -o "$TMP_IMG" "$IMAGE_URL"
+    curl -k -fsSL -H "Cache-Control: no-cache" --connect-timeout 15 --max-time 45 -o "$TMP_IMG" "$FETCH_URL"
   else
-    curl -fsSL --connect-timeout 15 --max-time 45 -o "$TMP_IMG" "$IMAGE_URL"
+    curl -fsSL -H "Cache-Control: no-cache" --connect-timeout 15 --max-time 45 -o "$TMP_IMG" "$FETCH_URL"
   fi
   CURL_RC=$?
 

@@ -2,8 +2,15 @@ name: Update Kindle E-Ink Dashboard
 
 on:
   schedule:
-    - cron: '*/30 * * * *'
+    # A cada 30 min em minutos fora de pico (:11 e :41) para evitar fila/descarte do cron :00/:30 no GitHub Actions
+    - cron: '11,41 * * * *'
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'generate.mjs'
+      - 'package.json'
+      - '.github/workflows/update.yml'
 
 permissions:
   contents: write
