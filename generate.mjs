@@ -511,13 +511,15 @@ async function fetchCalendarEvents(now) {
     return {
       configured: false,
       events: [],
+      monthEvents: [],
+      eventsByDay: new Map(),
       error: null,
     };
   }
 
   const res = await fetch(GCAL_ICS_URL, {
     signal: AbortSignal.timeout(20000),
-    headers: { 'User-Agent': 'Kindle-EInk-Dashboard/3.0' },
+    headers: { 'User-Agent': 'Kindle-EInk-Dashboard/3.1' },
   });
   if (!res.ok) {
     throw new Error(`Google Calendar ICS retornou HTTP ${res.status}`);
@@ -527,10 +529,19 @@ async function fetchCalendarEvents(now) {
 
   const nowParts = getDateParts(now);
   const todayKey = nowParts.dateKey;
-  const endWindowKey = addDaysToDateKey(todayKey, AGENDA_DAYS - 1);
+  const year = nowParts.year;
+  const month = nowParts.month; // 1..12
+  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
 
-  const rangeStart = new Date(now.getTime() - 36 * 3600 * 1000);
-  const rangeEnd = new Date(now.getTime() + (AGENDA_DAYS + 2) * 24 * 3600 * 1000);
+  const monthStartKey = `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-01`;
+  const monthEndKey = `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(daysInMonth).padStart(2, '0')}`;
+  const weekAheadKey = addDaysToDateKey(todayKey, AGENDA_DAYS - 1);
+  const fetchEndKey = monthEndKey > weekAheadKey ? monthEndKey : weekAheadKey;
+
+  // Janela ampla em UTC cobrindo todo o mês atual + folga de fuso
+  const rangeStart = new Date(Date.UTC(year, month - 1, 1, 0, 0, 0) - 48 * 3600 * 1000);
+  const [ey, em, ed] = fetchEndKey.split('-').map(Number);
+  const rangeEnd = new Date(Date.UTC(ey, em - 1, ed, 23, 59, 59) + 48 * 3600 * 1000);
 
   const normalized = [];
 
@@ -547,9 +558,9 @@ async function fetchCalendarEvents(now) {
         const lastInclusiveKey =
           rawEndKey > startKey ? addDaysToDateKey(rawEndKey, -1) : startKey;
 
-        let curKey = startKey < todayKey ? todayKey : startKey;
+        let curKey = startKey < monthStartKey ? monthStartKey : startKey;
         const limitKey =
-          lastInclusiveKey > endWindowKey ? endWindowKey : lastInclusiveKey;
+          lastInclusiveKey > fetchEndKey ? fetchEndKey : lastInclusiveKey;
 
         while (curKey <= limitKey) {
           normalized.push({
@@ -558,7 +569,7 @@ async function fetchCalendarEvents(now) {
             startTime: '00:00',
             endTime: '23:59',
             sortKey: `${curKey}T00:00`,
-            isPast: false,
+            isPast: curKey < todayKey,
             isNow: curKey === todayKey,
             summary: String(inst.summary).trim(),
             location: String(inst.location || '').trim(),
@@ -570,12 +581,13 @@ async function fetchCalendarEvents(now) {
         const eParts = getDateParts(inst.end || inst.start);
         const dateKey = sParts.dateKey;
 
-        if (dateKey < todayKey || dateKey > endWindowKey) continue;
+        if (dateKey < monthStartKey || dateKey > fetchEndKey) continue;
 
         const isPast =
-          dateKey === todayKey &&
-          inst.end instanceof Date &&
-          inst.end.getTime() < now.getTime();
+          dateKey < todayKey ||
+          (dateKey === todayKey &&
+            inst.end instanceof Date &&
+            inst.end.getTime() < now.getTime());
         const isNow =
           inst.start instanceof Date &&
           inst.end instanceof Date &&
@@ -614,9 +626,22 @@ async function fetchCalendarEvents(now) {
     }
   }
 
+  const monthEvents = deduped.filter(
+    (ev) => ev.dateKey >= monthStartKey && ev.dateKey <= monthEndKey
+  );
+  const upcomingEvents = deduped.filter((ev) => ev.dateKey >= todayKey);
+
+  const eventsByDay = new Map();
+  for (const ev of monthEvents) {
+    if (!eventsByDay.has(ev.dateKey)) eventsByDay.set(ev.dateKey, []);
+    eventsByDay.get(ev.dateKey).push(ev);
+  }
+
   return {
     configured: true,
-    events: deduped,
+    events: upcomingEvents,
+    monthEvents,
+    eventsByDay,
     error: null,
   };
 }
@@ -1044,15 +1069,96 @@ ${bodyHtml}
 </html>`;
 }
 
-// ---------- Tela 1: Agenda + Clima (dashboard.png) ----------
+// ---------- Tela 1: Agenda Mensal Completa (dashboard.png) ----------
 
-function buildAgendaHtml({ now, weather, calendar }) {
+function buildAgendaHtml({ now, calendar }) {
   const nowParts = getDateParts(now);
   const todayKey = nowParts.dateKey;
   const tomorrowKey = addDaysToDateKey(todayKey, 1);
+  const year = nowParts.year;
+  const month = nowParts.month; // 1..12
 
-  const visibleEvents = calendar.events.slice(0, MAX_EVENTS);
-  const hiddenCount = Math.max(0, calendar.events.length - visibleEvents.length);
+  const monthName = capitalize(
+    new Intl.DateTimeFormat('pt-BR', {
+      timeZone: 'UTC',
+      month: 'long',
+    }).format(new Date(Date.UTC(year, month - 1, 15)))
+  );
+
+  // Calcula grade completa do mês (Domingo a Sábado)
+  const firstDow = new Date(Date.UTC(year, month - 1, 1)).getUTCDay(); // 0=Dom..6=Sáb
+  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const prevMonthDays = new Date(Date.UTC(year, month - 1, 0)).getUTCDate();
+  const totalCells = Math.ceil((firstDow + daysInMonth) / 7) * 7;
+  const numWeeks = totalCells / 7;
+
+  const eventsByDay = calendar.eventsByDay || new Map();
+
+  const cellsHtml = [];
+  for (let i = 0; i < totalCells; i++) {
+    let cellDay;
+    let inMonth = true;
+    let dateKey = '';
+
+    if (i < firstDow) {
+      cellDay = prevMonthDays - firstDow + i + 1;
+      inMonth = false;
+    } else if (i >= firstDow + daysInMonth) {
+      cellDay = i - (firstDow + daysInMonth) + 1;
+      inMonth = false;
+    } else {
+      cellDay = i - firstDow + 1;
+      dateKey = `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(cellDay).padStart(2, '0')}`;
+    }
+
+    const isToday = inMonth && dateKey === todayKey;
+    const isPastDay = inMonth && dateKey < todayKey;
+    const dayEvents = inMonth ? eventsByDay.get(dateKey) || [] : [];
+
+    const maxChips = numWeeks >= 6 ? 1 : 2;
+    const chips = dayEvents
+      .slice(0, maxChips)
+      .map((ev) => {
+        const prefix = ev.allDay ? '' : `${ev.startTime} `;
+        const chipCls = isToday ? 'cal-chip is-today' : 'cal-chip';
+        return `<div class="${chipCls}">${escapeHtml(prefix + ev.summary)}</div>`;
+      })
+      .join('');
+
+    const moreHtml =
+      dayEvents.length > maxChips
+        ? `<div class="cal-more">+${dayEvents.length - maxChips}</div>`
+        : '';
+
+    const cellClasses = [
+      'cal-cell',
+      !inMonth ? 'is-out' : '',
+      isToday ? 'is-today' : '',
+      isPastDay ? 'is-past' : '',
+      dayEvents.length > 0 ? 'has-events' : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+
+    cellsHtml.push(`
+      <div class="${cellClasses}">
+        <div class="cal-day-top">
+          <span class="cal-num">${cellDay}</span>
+          ${dayEvents.length > 0 && !isToday ? '<span class="cal-has-dot"></span>' : ''}
+        </div>
+        <div class="cal-chips">
+          ${chips}
+          ${moreHtml}
+        </div>
+      </div>
+    `);
+  }
+
+  // Timeline inferior com os próximos compromissos do mês (e próximos dias)
+  const upcomingList = calendar.events || [];
+  const maxTimeline = 5;
+  const visibleEvents = upcomingList.slice(0, maxTimeline);
+  const hiddenCount = Math.max(0, upcomingList.length - visibleEvents.length);
 
   const groups = [];
   const groupMap = new Map();
@@ -1070,27 +1176,6 @@ function buildAgendaHtml({ now, weather, calendar }) {
     groupMap.get(ev.dateKey).items.push(ev);
   }
 
-  const forecastHtml = weather.forecast
-    .map((day) => {
-      const label = formatShortDay(day.dateKey, todayKey, tomorrowKey);
-      return `
-        <div class="bento-card forecast-card">
-          <div class="fc-top">
-            <span class="fc-day">${escapeHtml(label)}</span>
-            <span class="fc-rain">${getDropletSvg(16, '#444444')} ${day.rainProb}%</span>
-          </div>
-          <div class="fc-bottom">
-            ${getWeatherSvg(day.icon, { isDay: 1, size: 52, color: '#111111', bg: '#EFEFEF' })}
-            <div class="fc-temps">
-              <span class="fc-max">${day.max}°</span>
-              <span class="fc-min">${day.min}°</span>
-            </div>
-          </div>
-        </div>
-      `;
-    })
-    .join('');
-
   let agendaBodyHtml = '';
   if (!calendar.configured) {
     agendaBodyHtml = `
@@ -1102,11 +1187,11 @@ function buildAgendaHtml({ now, weather, calendar }) {
   } else if (groups.length === 0) {
     agendaBodyHtml = `
       <div class="empty-state">
-        <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="#444444" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="#444444" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M20 6 9 17l-5-5"/>
         </svg>
-        <div class="empty-title">Agenda livre</div>
-        <div class="empty-sub">Nenhum compromisso nos próximos ${AGENDA_DAYS} dias.</div>
+        <div class="empty-title">Agenda livre neste mês</div>
+        <div class="empty-sub">Nenhum compromisso agendado a partir de hoje.</div>
       </div>
     `;
   } else {
@@ -1155,16 +1240,210 @@ function buildAgendaHtml({ now, weather, calendar }) {
 
     if (hiddenCount > 0) {
       agendaBodyHtml += `
-        <div class="tl-more">+ ${hiddenCount} outro${hiddenCount > 1 ? 's' : ''} compromisso${hiddenCount > 1 ? 's' : ''} nos próximos ${AGENDA_DAYS} dias</div>
+        <div class="tl-more">+ ${hiddenCount} outro${hiddenCount > 1 ? 's' : ''} compromisso${hiddenCount > 1 ? 's' : ''} no mês</div>
       `;
     }
   }
 
-  const countLabel = calendar.configured
-    ? `${calendar.events.length} ${calendar.events.length === 1 ? 'evento' : 'eventos'} · ${AGENDA_DAYS}d`
+  const monthTotal = (calendar.monthEvents || []).length;
+  const monthBadge = calendar.configured
+    ? `${monthTotal} ${monthTotal === 1 ? 'evento' : 'eventos'} no mês`
     : 'Aguardando .ics';
 
+  const upcomingBadge = calendar.configured
+    ? `${upcomingList.length} próximo${upcomingList.length === 1 ? '' : 's'}`
+    : 'Offline';
+
   const extraCss = `
+    /* ---- Cabeçalho do Mês (#111111) ---- */
+    .month-hero {
+      background: #111111;
+      color: #FFFFFF;
+      border-radius: 26px;
+      padding: 22px 30px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 20px;
+      flex-shrink: 0;
+    }
+
+    .mh-title {
+      display: flex;
+      align-items: baseline;
+      gap: 14px;
+      line-height: 1;
+    }
+
+    .mh-month {
+      font-size: 46px;
+      font-weight: 800;
+      letter-spacing: -1px;
+      color: #FFFFFF;
+    }
+
+    .mh-year {
+      font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
+      font-size: 36px;
+      font-weight: 400;
+      color: #A8A8A8;
+    }
+
+    .mh-sub {
+      margin-top: 8px;
+      font-size: 18px;
+      font-weight: 500;
+      color: #CCCCCC;
+    }
+
+    .mh-pill {
+      background: #242424;
+      color: #FFFFFF;
+      font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
+      font-size: 17px;
+      font-weight: 600;
+      padding: 12px 20px;
+      border-radius: 16px;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    /* ---- Grade Mensal ---- */
+    .calendar-card {
+      padding: 18px 20px 20px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      height: 675px;
+      flex-shrink: 0;
+    }
+
+    .cal-weekdays {
+      display: grid;
+      grid-template-columns: repeat(7, 1fr);
+      gap: 8px;
+    }
+
+    .cal-wd {
+      text-align: center;
+      font-size: 15px;
+      font-weight: 800;
+      letter-spacing: 0.1em;
+      color: #444444;
+      padding-bottom: 2px;
+    }
+
+    .cal-grid {
+      flex: 1;
+      display: grid;
+      grid-template-columns: repeat(7, 1fr);
+      grid-template-rows: repeat(${numWeeks}, 1fr);
+      gap: 8px;
+    }
+
+    .cal-cell {
+      background: #FFFFFF;
+      border-radius: 14px;
+      padding: 8px 8px 6px 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      overflow: hidden;
+      min-width: 0;
+    }
+
+    .cal-cell.is-out {
+      background: #E6E6E6;
+    }
+
+    .cal-cell.is-today {
+      border: 3px solid #111111;
+      padding: 6px 6px 5px 6px;
+    }
+
+    .cal-day-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .cal-num {
+      font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
+      font-size: 20px;
+      font-weight: 700;
+      color: #111111;
+      line-height: 1;
+    }
+
+    .cal-cell.is-out .cal-num {
+      color: #A8A8A8;
+      font-weight: 500;
+    }
+
+    .cal-cell.is-past .cal-num {
+      color: #8A8A8A;
+      font-weight: 500;
+    }
+
+    .cal-cell.is-today .cal-num {
+      background: #111111;
+      color: #FFFFFF;
+      padding: 3px 8px;
+      border-radius: 999px;
+      font-size: 18px;
+    }
+
+    .cal-has-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #111111;
+    }
+
+    .cal-cell.is-past .cal-has-dot {
+      background: #888888;
+    }
+
+    .cal-chips {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      min-width: 0;
+      overflow: hidden;
+    }
+
+    .cal-chip {
+      font-size: 12px;
+      font-weight: 600;
+      line-height: 1.25;
+      color: #111111;
+      background: #E4E4E4;
+      border-radius: 6px;
+      padding: 2px 5px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .cal-chip.is-today {
+      background: #111111;
+      color: #FFFFFF;
+    }
+
+    .cal-cell.is-past .cal-chip {
+      background: #EFEFEF;
+      color: #777777;
+    }
+
+    .cal-more {
+      font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
+      font-size: 11px;
+      font-weight: 700;
+      color: #444444;
+      padding-left: 3px;
+    }
+
+    /* ---- Timeline de Próximos Compromissos ---- */
     .agenda-card {
       flex: 1;
       padding: 18px 26px 14px 26px;
@@ -1181,7 +1460,7 @@ function buildAgendaHtml({ now, weather, calendar }) {
     }
 
     .agenda-title {
-      font-size: 24px;
+      font-size: 23px;
       font-weight: 700;
       letter-spacing: -0.4px;
       color: #111111;
@@ -1387,12 +1666,12 @@ function buildAgendaHtml({ now, weather, calendar }) {
       align-items: center;
       justify-content: center;
       text-align: center;
-      gap: 10px;
-      padding: 16px 50px;
+      gap: 8px;
+      padding: 12px 50px;
     }
 
-    .empty-title { font-size: 22px; font-weight: 600; color: #222222; }
-    .empty-sub { font-size: 16px; color: #666666; line-height: 1.45; }
+    .empty-title { font-size: 21px; font-weight: 600; color: #222222; }
+    .empty-sub { font-size: 15px; color: #666666; line-height: 1.45; }
     .mono-inline {
       font-family: "JetBrains Mono", monospace;
       font-size: 14px;
@@ -1407,60 +1686,36 @@ function buildAgendaHtml({ now, weather, calendar }) {
     <div class="canvas">
       ${renderTabBar('agenda')}
 
-      <section class="hero">
-        <div class="hero-top">
-          <div>
-            <div class="hero-date">${escapeHtml(formatHeaderDate(now))}</div>
-            <div class="hero-location">${escapeHtml(LOCATION_NAME)}</div>
+      <section class="month-hero">
+        <div>
+          <div class="mh-title">
+            <span class="mh-month">${escapeHtml(monthName)}</span>
+            <span class="mh-year">${year}</span>
           </div>
-          ${getWeatherSvg(weather.icon, { isDay: weather.isDay, size: 96, color: '#FFFFFF', bg: '#111111' })}
+          <div class="mh-sub">${escapeHtml(formatHeaderDate(now))}</div>
         </div>
-
-        <div class="hero-main">
-          <div class="hero-temp-group">
-            <div class="hero-temp">${weather.temp}°</div>
-            <div class="hero-cond-block">
-              <div class="hero-desc">${escapeHtml(weather.description)}</div>
-              <div class="hero-feels">Sensação ${weather.feelsLike}°</div>
-            </div>
-          </div>
-
-          <div class="hero-metrics">
-            <div class="hero-metric">
-              <span class="hm-label">Máx / Mín</span>
-              <span class="hm-val">${weather.max}° / ${weather.min}°</span>
-            </div>
-            <div class="hero-metric">
-              <span class="hm-label">Umidade</span>
-              <span class="hm-val">${weather.humidity}%</span>
-            </div>
-            <div class="hero-metric">
-              <span class="hm-label">Chuva</span>
-              <span class="hm-val">${weather.rainProb}%</span>
-            </div>
-          </div>
-        </div>
+        <div class="mh-pill">${escapeHtml(monthBadge)}</div>
       </section>
 
-      <section class="bento-card chart-card">
-        <div class="card-header">
-          <span class="card-kicker">Próximas 12 horas</span>
-          <div class="chart-legend">
-            <span class="legend-item"><span class="legend-line"></span>Temperatura</span>
-            <span class="legend-item"><span class="legend-bar"></span>Prob. chuva</span>
-          </div>
+      <section class="bento-card calendar-card">
+        <div class="cal-weekdays">
+          <div class="cal-wd">DOM</div>
+          <div class="cal-wd">SEG</div>
+          <div class="cal-wd">TER</div>
+          <div class="cal-wd">QUA</div>
+          <div class="cal-wd">QUI</div>
+          <div class="cal-wd">SEX</div>
+          <div class="cal-wd">SÁB</div>
         </div>
-        ${buildHourlyChartSvg(weather.hourly, 206)}
-      </section>
-
-      <section class="forecast-grid">
-        ${forecastHtml}
+        <div class="cal-grid">
+          ${cellsHtml.join('')}
+        </div>
       </section>
 
       <section class="bento-card agenda-card">
         <div class="agenda-header">
-          <div class="agenda-title">Agenda</div>
-          <div class="agenda-pill">${escapeHtml(countLabel)}</div>
+          <div class="agenda-title">Próximos compromissos</div>
+          <div class="agenda-pill">${escapeHtml(upcomingBadge)}</div>
         </div>
         <div class="timeline">
           ${agendaBodyHtml}
