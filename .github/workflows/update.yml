@@ -40,7 +40,7 @@ jobs:
       - name: Install Playwright Chromium
         run: npx playwright install --with-deps chromium
 
-      - name: Generate E-Ink dashboard PNG
+      - name: Generate E-Ink dashboard PNGs
         env:
           GCAL_ICS_URL: ${{ secrets.GCAL_ICS_URL }}
           LAT: '-23.5015'

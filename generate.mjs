@@ -16,10 +16,12 @@ const LON = Number(process.env.LON ?? -47.4526);
 const LOCATION_NAME = process.env.LOCATION_NAME || 'Sorocaba, SP';
 const TIMEZONE = process.env.TZ || 'America/Sao_Paulo';
 const GCAL_ICS_URL = (process.env.GCAL_ICS_URL || '').trim();
-const FORECAST_DAYS = 4;
+const WALLPAPER_URL = (process.env.WALLPAPER_URL || '').trim();
+const FORECAST_DAYS = 7;
 const AGENDA_DAYS = 7;
-const MAX_EVENTS = 6;
-const OUTPUT_PATH = path.join(__dirname, 'public', 'dashboard.png');
+const MAX_EVENTS = 5;
+const PUBLIC_DIR = path.join(__dirname, 'public');
+const ASSETS_DIR = path.join(__dirname, 'assets');
 
 // ---------- Utilitários de data com timezone explícito ----------
 
@@ -118,7 +120,61 @@ function escapeHtml(str) {
     .replaceAll("'", '&#39;');
 }
 
-// ---------- Clima (Open-Meteo + gráfico 12h) ----------
+// ---------- Wallpaper pessoal (assets/wallpaper.* ou WALLPAPER_URL) ----------
+
+async function loadWallpaperDataUri() {
+  let rawBuffer = null;
+
+  if (WALLPAPER_URL) {
+    try {
+      const res = await fetch(WALLPAPER_URL, {
+        signal: AbortSignal.timeout(20000),
+      });
+      if (res.ok) {
+        rawBuffer = Buffer.from(await res.arrayBuffer());
+        console.log('[dashboard] Wallpaper carregado via WALLPAPER_URL.');
+      } else {
+        console.warn(`[dashboard] WALLPAPER_URL retornou HTTP ${res.status}.`);
+      }
+    } catch (err) {
+      console.warn('[dashboard] Falha ao baixar WALLPAPER_URL:', err.message);
+    }
+  }
+
+  if (!rawBuffer) {
+    const candidates = [
+      'wallpaper.jpg',
+      'wallpaper.jpeg',
+      'wallpaper.png',
+      'wallpaper.webp',
+    ];
+    for (const file of candidates) {
+      const fullPath = path.join(ASSETS_DIR, file);
+      try {
+        rawBuffer = await fs.readFile(fullPath);
+        console.log(`[dashboard] Wallpaper carregado de assets/${file}.`);
+        break;
+      } catch {
+        // tenta próximo formato
+      }
+    }
+  }
+
+  if (!rawBuffer) return null;
+
+  // Otimiza a foto para tela E-Ink 1072x1448 (enquadramento automático + contraste)
+  const processed = await sharp(rawBuffer)
+    .rotate()
+    .resize(WIDTH, HEIGHT, { fit: 'cover', position: 'attention' })
+    .grayscale()
+    .normalise()
+    .jpeg({ quality: 92 })
+    .toBuffer();
+
+  return `data:image/jpeg;base64,${processed.toString('base64')}`;
+}
+
+// ---------- Clima (Open-Meteo + gráfico 12h + 6 dias + vento/UV/sol) ----------
 
 function describeWeatherCode(code) {
   const map = {
@@ -154,7 +210,10 @@ function describeWeatherCode(code) {
   return map[code] || { label: 'Tempo variável', icon: 'cloudy' };
 }
 
-function getWeatherSvg(iconType, { isDay = 1, size = 96, color = '#111111', bg = 'none' } = {}) {
+function getWeatherSvg(
+  iconType,
+  { isDay = 1, size = 96, color = '#111111', bg = 'none' } = {}
+) {
   const sw = size >= 70 ? 2.6 : 3.2;
   const stroke = `stroke="${color}" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round" fill="none"`;
 
@@ -217,21 +276,21 @@ function getWeatherSvg(iconType, { isDay = 1, size = 96, color = '#111111', bg =
   }
 }
 
-function getDropletSvg(size = 13, color = '#555555') {
+function getDropletSvg(size = 16, color = '#444444') {
   return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="${color}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:inline-block;vertical-align:-2px;"><path d="M12 2.7 6.3 10.6a7 7 0 1 0 11.4 0L12 2.7Z"/></svg>`;
 }
 
-function buildHourlyChartSvg(hourly) {
+function buildHourlyChartSvg(hourly, height = 216) {
   if (!hourly || hourly.length === 0) {
     return `<div class="chart-empty">Dados horários indisponíveis</div>`;
   }
 
   const W = 948;
-  const H = 228;
+  const H = height;
   const padL = 36;
   const padR = 36;
-  const padTop = 38;
-  const chartBottom = 166;
+  const padTop = 36;
+  const chartBottom = H - 58;
   const chartH = chartBottom - padTop;
   const count = hourly.length;
   const stepX = count > 1 ? (W - padL - padR) / (count - 1) : 0;
@@ -256,7 +315,6 @@ function buildHourlyChartSvg(hourly) {
     hourLabel: h.hourLabel,
   }));
 
-  // Curva suave estilo Catmull-Rom -> Bézier cúbica com amortecimento
   let linePath = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
   for (let i = 0; i < pts.length - 1; i++) {
     const p0 = pts[Math.max(0, i - 1)];
@@ -270,10 +328,8 @@ function buildHourlyChartSvg(hourly) {
     linePath += ` C ${cp1x.toFixed(1)} ${cp1y.toFixed(1)}, ${cp2x.toFixed(1)} ${cp2y.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`;
   }
 
-  // Área sutil abaixo da curva de temperatura
   const areaPath = `${linePath} L ${pts[pts.length - 1].x.toFixed(1)} ${chartBottom} L ${pts[0].x.toFixed(1)} ${chartBottom} Z`;
 
-  // Linhas de grade sutis
   const gridYs = [padTop + 10, padTop + chartH * 0.5, chartBottom];
   const gridSvg = gridYs
     .map(
@@ -282,7 +338,6 @@ function buildHourlyChartSvg(hourly) {
     )
     .join('');
 
-  // Barras de probabilidade de chuva (cinza claro arredondado)
   const barW = 34;
   const maxBarH = chartH * 0.72;
   const barsSvg = pts
@@ -295,15 +350,17 @@ function buildHourlyChartSvg(hourly) {
     })
     .join('');
 
-  // Pontos, rótulos de temperatura e eixo X (hora + chuva%)
+  const hourY = chartBottom + 27;
+  const rainY = chartBottom + 50;
+
   const nodesSvg = pts
     .map((p) => {
-      const labelY = Math.max(24, p.y - 16);
+      const labelY = Math.max(22, p.y - 15);
       return `
         <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="6" fill="#111111" stroke="#EFEFEF" stroke-width="2.8"/>
         <text x="${p.x.toFixed(1)}" y="${labelY.toFixed(1)}" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="20" font-weight="700" fill="#111111">${p.temp}°</text>
-        <text x="${p.x.toFixed(1)}" y="194" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="18" font-weight="700" fill="#222222">${escapeHtml(p.hourLabel)}</text>
-        <text x="${p.x.toFixed(1)}" y="218" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="16" font-weight="500" fill="#555555">${p.rainProb}%</text>
+        <text x="${p.x.toFixed(1)}" y="${hourY}" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="18" font-weight="700" fill="#222222">${escapeHtml(p.hourLabel)}</text>
+        <text x="${p.x.toFixed(1)}" y="${rainY}" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="16" font-weight="500" fill="#555555">${p.rainProb}%</text>
       `;
     })
     .join('');
@@ -330,10 +387,10 @@ async function fetchWeather(now) {
     latitude: String(LAT),
     longitude: String(LON),
     current:
-      'temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,is_day',
+      'temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,is_day,wind_speed_10m',
     hourly: 'temperature_2m,precipitation_probability',
     daily:
-      'weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max',
+      'weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,uv_index_max,sunrise,sunset',
     timezone: TIMEZONE,
     forecast_days: String(FORECAST_DAYS),
   });
@@ -348,7 +405,7 @@ async function fetchWeather(now) {
   const currentCode = data.current?.weather_code ?? 3;
   const currentInfo = describeWeatherCode(currentCode);
 
-  const forecast = (data.daily?.time || []).slice(1, 4).map((dateKey, idx) => {
+  const forecastAll = (data.daily?.time || []).slice(1, 7).map((dateKey, idx) => {
     const i = idx + 1;
     const code = data.daily.weather_code?.[i] ?? 3;
     const info = describeWeatherCode(code);
@@ -358,10 +415,10 @@ async function fetchWeather(now) {
       min: Math.round(data.daily.temperature_2m_min?.[i] ?? 0),
       rainProb: Math.round(data.daily.precipitation_probability_max?.[i] ?? 0),
       icon: info.icon,
+      description: info.label,
     };
   });
 
-  // Fatia exatamente as próximas 12 horas a partir da hora atual no fuso configurado
   const nowParts = getDateParts(now);
   const currentHourPrefix = `${nowParts.dateKey}T${String(nowParts.hour).padStart(2, '0')}:00`;
   const hourlyTimes = data.hourly?.time || [];
@@ -378,17 +435,25 @@ async function fetchWeather(now) {
     });
   }
 
+  const sunriseIso = data.daily?.sunrise?.[0] || '';
+  const sunsetIso = data.daily?.sunset?.[0] || '';
+
   return {
     temp: Math.round(data.current?.temperature_2m ?? 0),
     feelsLike: Math.round(data.current?.apparent_temperature ?? 0),
     humidity: Math.round(data.current?.relative_humidity_2m ?? 0),
+    windSpeed: Math.round(data.current?.wind_speed_10m ?? 0),
     isDay: data.current?.is_day ?? 1,
     description: currentInfo.label,
     icon: currentInfo.icon,
     max: Math.round(data.daily?.temperature_2m_max?.[0] ?? 0),
     min: Math.round(data.daily?.temperature_2m_min?.[0] ?? 0),
     rainProb: Math.round(data.daily?.precipitation_probability_max?.[0] ?? 0),
-    forecast,
+    uvMax: Math.round(data.daily?.uv_index_max?.[0] ?? 0),
+    sunrise: sunriseIso.length >= 16 ? sunriseIso.slice(11, 16) : '--:--',
+    sunset: sunsetIso.length >= 16 ? sunsetIso.slice(11, 16) : '--:--',
+    forecast: forecastAll.slice(0, 3),
+    forecast6: forecastAll,
     hourly,
   };
 }
@@ -452,7 +517,7 @@ async function fetchCalendarEvents(now) {
 
   const res = await fetch(GCAL_ICS_URL, {
     signal: AbortSignal.timeout(20000),
-    headers: { 'User-Agent': 'Kindle-EInk-Dashboard/2.0' },
+    headers: { 'User-Agent': 'Kindle-EInk-Dashboard/3.0' },
   });
   if (!res.ok) {
     throw new Error(`Google Calendar ICS retornou HTTP ${res.status}`);
@@ -556,140 +621,9 @@ async function fetchCalendarEvents(now) {
   };
 }
 
-// ---------- Renderização HTML Bento Grid (TRMNL / Apple E-Ink) ----------
+// ---------- Componentes compartilhados (Abas no topo + Barra de Luz no rodapé) ----------
 
-function buildHtml({ now, weather, calendar }) {
-  const nowParts = getDateParts(now);
-  const todayKey = nowParts.dateKey;
-  const tomorrowKey = addDaysToDateKey(todayKey, 1);
-
-  const visibleEvents = calendar.events.slice(0, MAX_EVENTS);
-  const hiddenCount = Math.max(0, calendar.events.length - visibleEvents.length);
-
-  const groups = [];
-  const groupMap = new Map();
-  for (const ev of visibleEvents) {
-    if (!groupMap.has(ev.dateKey)) {
-      const g = {
-        dateKey: ev.dateKey,
-        label: formatDateKeyLabel(ev.dateKey, todayKey, tomorrowKey),
-        isToday: ev.dateKey === todayKey,
-        items: [],
-      };
-      groupMap.set(ev.dateKey, g);
-      groups.push(g);
-    }
-    groupMap.get(ev.dateKey).items.push(ev);
-  }
-
-  const forecastHtml = weather.forecast
-    .map((day) => {
-      const label = formatShortDay(day.dateKey, todayKey, tomorrowKey);
-      return `
-        <div class="bento-card forecast-card">
-          <div class="fc-top">
-            <span class="fc-day">${escapeHtml(label)}</span>
-            <span class="fc-rain">${getDropletSvg(17, '#444444')} ${day.rainProb}%</span>
-          </div>
-          <div class="fc-bottom">
-            ${getWeatherSvg(day.icon, { isDay: 1, size: 58, color: '#111111', bg: '#EFEFEF' })}
-            <div class="fc-temps">
-              <span class="fc-max">${day.max}°</span>
-              <span class="fc-min">${day.min}°</span>
-            </div>
-          </div>
-        </div>
-      `;
-    })
-    .join('');
-
-  let agendaBodyHtml = '';
-  if (!calendar.configured) {
-    agendaBodyHtml = `
-      <div class="empty-state">
-        <svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="#444444" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <rect x="3" y="4" width="18" height="18" rx="4"/>
-          <path d="M16 2v4M8 2v4M3 10h18"/>
-        </svg>
-        <div class="empty-title">Google Agenda não conectada</div>
-        <div class="empty-sub">Defina <span class="mono-inline">GCAL_ICS_URL</span> no arquivo <span class="mono-inline">.env</span> local ou nos Secrets do GitHub para exibir sua linha do tempo.</div>
-      </div>
-    `;
-  } else if (groups.length === 0) {
-    agendaBodyHtml = `
-      <div class="empty-state">
-        <svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="#444444" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M20 6 9 17l-5-5"/>
-        </svg>
-        <div class="empty-title">Agenda livre</div>
-        <div class="empty-sub">Nenhum compromisso nos próximos ${AGENDA_DAYS} dias.</div>
-      </div>
-    `;
-  } else {
-    agendaBodyHtml = groups
-      .map((group) => {
-        const itemsHtml = group.items
-          .map((ev) => {
-            const timeHtml = ev.allDay
-              ? `<span class="tl-allday">DIA TODO</span>`
-              : `<div class="tl-start">${escapeHtml(ev.startTime)}</div>
-                 <div class="tl-end">${escapeHtml(ev.endTime)}</div>`;
-            const locHtml = ev.location
-              ? `<div class="tl-loc">${escapeHtml(ev.location)}</div>`
-              : '';
-            const rowClasses = [
-              'tl-row',
-              ev.isPast ? 'is-past' : '',
-              ev.isNow ? 'is-now' : '',
-            ]
-              .filter(Boolean)
-              .join(' ');
-            return `
-              <div class="${rowClasses}">
-                <div class="tl-time">${timeHtml}</div>
-                <div class="tl-axis">
-                  <span class="tl-dot"></span>
-                </div>
-                <div class="tl-body">
-                  <div class="tl-title">${escapeHtml(ev.summary)}</div>
-                  ${locHtml}
-                </div>
-              </div>
-            `;
-          })
-          .join('');
-
-        return `
-          <div class="tl-group">
-            <div class="tl-day-row">
-              <span class="tl-day-badge ${group.isToday ? 'is-today' : ''}">${escapeHtml(group.label)}</span>
-              <span class="tl-day-rule"></span>
-            </div>
-            <div class="tl-items">${itemsHtml}</div>
-          </div>
-        `;
-      })
-      .join('');
-
-    if (hiddenCount > 0) {
-      agendaBodyHtml += `
-        <div class="tl-more">+ ${hiddenCount} outro${hiddenCount > 1 ? 's' : ''} compromisso${hiddenCount > 1 ? 's' : ''} nos próximos ${AGENDA_DAYS} dias</div>
-      `;
-    }
-  }
-
-  const countLabel = calendar.configured
-    ? `${calendar.events.length} ${calendar.events.length === 1 ? 'evento' : 'eventos'} · ${AGENDA_DAYS}d`
-    : 'Aguardando .ics';
-
-  return `<!DOCTYPE html>
-<html lang="pt-BR">
-<head>
-<meta charset="UTF-8">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
-<style>
+const SHARED_CSS = `
   * {
     box-sizing: border-box;
     margin: 0;
@@ -714,11 +648,12 @@ function buildHtml({ now, weather, calendar }) {
   .canvas {
     width: ${WIDTH}px;
     height: ${HEIGHT}px;
-    padding: 22px 28px 16px 28px;
+    padding: 18px 28px 16px 28px;
     display: flex;
     flex-direction: column;
     gap: 14px;
     background: #FFFFFF;
+    position: relative;
   }
 
   .bento-card {
@@ -726,15 +661,125 @@ function buildHtml({ now, weather, calendar }) {
     border-radius: 24px;
   }
 
-  /* ---- 1. Hero Card Invertido (#111111) ---- */
+  /* ---- Barra de Abas no Topo (posição fixa nas 3 telas: Y <= 120) ---- */
+  .tab-bar {
+    height: 60px;
+    background: #E8E8E8;
+    border-radius: 18px;
+    padding: 5px;
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .tab-bar.on-photo {
+    background: rgba(255, 255, 255, 0.88);
+  }
+
+  .tab-item {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 14px;
+    font-size: 19px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    color: #444444;
+  }
+
+  .tab-item.active {
+    background: #111111;
+    color: #FFFFFF;
+  }
+
+  /* ---- Rodapé com Controles de Luz (posição fixa nas 3 telas: Y >= 1280) ---- */
+  .footer-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    flex-shrink: 0;
+  }
+
+  .light-btn {
+    width: 210px;
+    height: 60px;
+    background: #E8E8E8;
+    border-radius: 20px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    color: #111111;
+    flex-shrink: 0;
+  }
+
+  .light-btn.on-photo {
+    background: rgba(255, 255, 255, 0.90);
+  }
+
+  .light-btn-sign {
+    font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
+    font-size: 30px;
+    font-weight: 700;
+    line-height: 1;
+  }
+
+  .light-btn-label {
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: #333333;
+  }
+
+  .footer-center {
+    flex: 1;
+    text-align: center;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+  }
+
+  .footer-center.on-photo {
+    background: rgba(17, 17, 17, 0.72);
+    border-radius: 18px;
+    height: 60px;
+    padding: 0 16px;
+  }
+
+  .footer-time {
+    font-size: 16px;
+    font-weight: 500;
+    color: #555555;
+  }
+
+  .footer-hint {
+    font-size: 13px;
+    font-weight: 500;
+    color: #777777;
+  }
+
+  .footer-center.on-photo .footer-time {
+    color: #FFFFFF;
+  }
+
+  .footer-center.on-photo .footer-hint {
+    color: #D4D4D4;
+  }
+
+  /* ---- Hero Card Invertido (#111111) ---- */
   .hero {
     background: #111111;
     color: #FFFFFF;
     border-radius: 28px;
-    padding: 24px 32px 22px 32px;
+    padding: 22px 30px 20px 30px;
     display: flex;
     flex-direction: column;
-    gap: 16px;
+    gap: 14px;
   }
 
   .hero-top {
@@ -744,7 +789,7 @@ function buildHtml({ now, weather, calendar }) {
   }
 
   .hero-date {
-    font-size: 32px;
+    font-size: 30px;
     font-weight: 600;
     letter-spacing: -0.5px;
     color: #FFFFFF;
@@ -752,8 +797,8 @@ function buildHtml({ now, weather, calendar }) {
   }
 
   .hero-location {
-    margin-top: 8px;
-    font-size: 18px;
+    margin-top: 6px;
+    font-size: 17px;
     font-weight: 600;
     letter-spacing: 0.14em;
     text-transform: uppercase;
@@ -763,17 +808,17 @@ function buildHtml({ now, weather, calendar }) {
   .hero-main {
     display: flex;
     flex-direction: column;
-    gap: 18px;
+    gap: 16px;
   }
 
   .hero-temp-group {
     display: flex;
     align-items: center;
-    gap: 28px;
+    gap: 26px;
   }
 
   .hero-temp {
-    font-size: 136px;
+    font-size: 128px;
     font-weight: 800;
     line-height: 0.86;
     letter-spacing: -6px;
@@ -783,18 +828,18 @@ function buildHtml({ now, weather, calendar }) {
   .hero-cond-block {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 6px;
   }
 
   .hero-desc {
-    font-size: 36px;
+    font-size: 34px;
     font-weight: 600;
     color: #FFFFFF;
     line-height: 1.1;
   }
 
   .hero-feels {
-    font-size: 22px;
+    font-size: 21px;
     font-weight: 400;
     color: #C4C4C4;
   }
@@ -802,21 +847,21 @@ function buildHtml({ now, weather, calendar }) {
   .hero-metrics {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
-    gap: 16px;
+    gap: 14px;
     width: 100%;
   }
 
   .hero-metric {
     background: #222222;
     border-radius: 18px;
-    padding: 13px 20px;
+    padding: 12px 18px;
     display: flex;
     flex-direction: column;
     gap: 4px;
   }
 
   .hm-label {
-    font-size: 16px;
+    font-size: 15px;
     font-weight: 600;
     letter-spacing: 0.09em;
     text-transform: uppercase;
@@ -825,15 +870,15 @@ function buildHtml({ now, weather, calendar }) {
 
   .hm-val {
     font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
-    font-size: 34px;
+    font-size: 32px;
     font-weight: 700;
     color: #FFFFFF;
     white-space: nowrap;
   }
 
-  /* ---- 2. Gráfico 12 Horas ---- */
+  /* ---- Gráfico 12h ---- */
   .chart-card {
-    padding: 16px 24px 10px 24px;
+    padding: 15px 24px 10px 24px;
   }
 
   .card-header {
@@ -844,7 +889,7 @@ function buildHtml({ now, weather, calendar }) {
   }
 
   .card-kicker {
-    font-size: 18px;
+    font-size: 17px;
     font-weight: 700;
     letter-spacing: 0.1em;
     text-transform: uppercase;
@@ -855,7 +900,7 @@ function buildHtml({ now, weather, calendar }) {
     display: flex;
     align-items: center;
     gap: 20px;
-    font-size: 16px;
+    font-size: 15px;
     font-weight: 500;
     color: #444444;
   }
@@ -889,18 +934,18 @@ function buildHtml({ now, weather, calendar }) {
     font-size: 18px;
   }
 
-  /* ---- 3. Previsão 3 Dias ---- */
+  /* ---- Previsão 3 Dias / 6 Dias ---- */
   .forecast-grid {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
-    gap: 16px;
+    gap: 14px;
   }
 
   .forecast-card {
-    padding: 16px 22px;
+    padding: 14px 20px;
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 8px;
   }
 
   .fc-top {
@@ -910,14 +955,14 @@ function buildHtml({ now, weather, calendar }) {
   }
 
   .fc-day {
-    font-size: 24px;
+    font-size: 22px;
     font-weight: 700;
     color: #111111;
   }
 
   .fc-rain {
     font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
-    font-size: 19px;
+    font-size: 18px;
     font-weight: 600;
     color: #444444;
   }
@@ -932,490 +977,1092 @@ function buildHtml({ now, weather, calendar }) {
     font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
     display: flex;
     align-items: baseline;
-    gap: 12px;
+    gap: 10px;
   }
 
   .fc-max {
-    font-size: 38px;
+    font-size: 36px;
     font-weight: 700;
     color: #111111;
   }
 
   .fc-min {
-    font-size: 27px;
-    font-weight: 500;
-    color: #555555;
-  }
-
-  /* ---- 4. Agenda Estilo Timeline ---- */
-  .agenda-card {
-    flex: 1;
-    padding: 20px 28px 16px 28px;
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-  }
-
-  .agenda-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    margin-bottom: 12px;
-  }
-
-  .agenda-title {
     font-size: 25px;
-    font-weight: 700;
-    letter-spacing: -0.4px;
-    color: #111111;
-  }
-
-  .agenda-pill {
-    font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
-    font-size: 13px;
-    font-weight: 600;
-    color: #333333;
-    background: #E0E0E0;
-    border-radius: 999px;
-    padding: 6px 14px;
-  }
-
-  .timeline {
-    flex: 1;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    overflow: hidden;
-  }
-
-  .tl-group {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-  }
-
-  .tl-day-row {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    margin-bottom: 2px;
-  }
-
-  .tl-day-badge {
-    font-size: 12px;
-    font-weight: 700;
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
-    padding: 5px 13px;
-    border-radius: 999px;
-    background: #DCDCDC;
-    color: #222222;
-    flex-shrink: 0;
-  }
-
-  .tl-day-badge.is-today {
-    background: #111111;
-    color: #FFFFFF;
-  }
-
-  .tl-day-rule {
-    flex: 1;
-    height: 1px;
-    background: #D4D4D4;
-  }
-
-  .tl-items {
-    display: flex;
-    flex-direction: column;
-  }
-
-  .tl-row {
-    display: flex;
-    align-items: stretch;
-    min-height: 46px;
-  }
-
-  .tl-time {
-    width: 110px;
-    flex-shrink: 0;
-    padding: 5px 18px 6px 0;
-    text-align: right;
-    font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
-    display: flex;
-    flex-direction: column;
-    justify-content: center;
-  }
-
-  .tl-start {
-    font-size: 19px;
-    font-weight: 700;
-    color: #111111;
-    line-height: 1.15;
-  }
-
-  .tl-end {
-    font-size: 13px;
-    font-weight: 500;
-    color: #666666;
-    margin-top: 2px;
-  }
-
-  .tl-allday {
-    display: inline-block;
-    font-size: 11px;
-    font-weight: 700;
-    letter-spacing: 0.06em;
-    background: #111111;
-    color: #FFFFFF;
-    border-radius: 8px;
-    padding: 4px 8px;
-    text-align: center;
-  }
-
-  .tl-axis {
-    width: 24px;
-    flex-shrink: 0;
-    position: relative;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-  }
-
-  .tl-axis::before {
-    content: "";
-    position: absolute;
-    top: 0;
-    bottom: 0;
-    left: 50%;
-    width: 2px;
-    transform: translateX(-50%);
-    background: #C6C6C6;
-  }
-
-  .tl-row:first-child .tl-axis::before {
-    top: 50%;
-  }
-
-  .tl-row:last-child .tl-axis::before {
-    bottom: 50%;
-  }
-
-  .tl-row:only-child .tl-axis::before {
-    display: none;
-  }
-
-  .tl-dot {
-    position: relative;
-    z-index: 1;
-    width: 10px;
-    height: 10px;
-    border-radius: 50%;
-    background: #111111;
-    box-shadow: 0 0 0 4px #EFEFEF;
-  }
-
-  .tl-row.is-now .tl-dot {
-    width: 12px;
-    height: 12px;
-    background: #111111;
-    box-shadow: 0 0 0 3px #EFEFEF, 0 0 0 5px #111111;
-  }
-
-  .tl-row.is-past .tl-dot {
-    background: #EFEFEF;
-    border: 2px solid #888888;
-    box-shadow: 0 0 0 3px #EFEFEF;
-  }
-
-  .tl-body {
-    flex: 1;
-    min-width: 0;
-    padding: 5px 0 6px 18px;
-    display: flex;
-    flex-direction: column;
-    justify-content: center;
-  }
-
-  .tl-title {
-    font-size: 21px;
-    font-weight: 600;
-    color: #111111;
-    line-height: 1.25;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .tl-loc {
-    margin-top: 2px;
-    font-size: 15px;
-    font-weight: 400;
-    color: #666666;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .tl-row.is-past .tl-title,
-  .tl-row.is-past .tl-start,
-  .tl-row.is-past .tl-end {
-    color: #777777;
-    text-decoration: line-through;
-  }
-
-  .tl-more {
-    margin-top: auto;
-    padding-top: 10px;
-    text-align: center;
-    font-size: 15px;
     font-weight: 500;
     color: #555555;
   }
+`;
 
-  .empty-state {
-    flex: 1;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    text-align: center;
-    gap: 12px;
-    padding: 20px 60px;
-  }
+function renderTabBar(activeTab, onPhoto = false) {
+  const cls = onPhoto ? 'tab-bar on-photo' : 'tab-bar';
+  return `
+    <nav class="${cls}">
+      <div class="tab-item ${activeTab === 'agenda' ? 'active' : ''}">Agenda</div>
+      <div class="tab-item ${activeTab === 'weather' ? 'active' : ''}">Clima Tempo</div>
+      <div class="tab-item ${activeTab === 'photo' ? 'active' : ''}">Foto</div>
+    </nav>
+  `;
+}
 
-  .empty-title {
-    font-size: 22px;
-    font-weight: 600;
-    color: #222222;
-  }
-
-  .empty-sub {
-    font-size: 16px;
-    font-weight: 400;
-    line-height: 1.5;
-    color: #666666;
-    max-width: 620px;
-  }
-
-  .mono-inline {
-    font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
-    font-size: 14px;
-    font-weight: 600;
-    color: #222222;
-    background: #E2E2E2;
-    padding: 2px 7px;
-    border-radius: 6px;
-  }
-
-  /* ---- 5. Rodapé com Controles de Luz ---- */
-  .footer-bar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 16px;
-    padding-top: 2px;
-  }
-
-  .light-btn {
-    width: 210px;
-    height: 62px;
-    background: #E8E8E8;
-    border-radius: 20px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 12px;
-    color: #111111;
-    flex-shrink: 0;
-  }
-
-  .light-btn-sign {
-    font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
-    font-size: 30px;
-    font-weight: 700;
-    line-height: 1;
-  }
-
-  .light-btn-label {
-    font-size: 16px;
-    font-weight: 700;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    color: #333333;
-  }
-
-  .footer-center {
-    flex: 1;
-    text-align: center;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 3px;
-  }
-
-  .footer-time {
-    font-size: 16px;
-    font-weight: 500;
-    color: #555555;
-    letter-spacing: 0.02em;
-  }
-
-  .footer-hint {
-    font-size: 13px;
-    font-weight: 500;
-    color: #777777;
-    letter-spacing: 0.04em;
-  }
-</style>
-</head>
-<body>
-  <div class="canvas">
-    <!-- Hero Card Invertido -->
-    <section class="hero">
-      <div class="hero-top">
-        <div>
-          <div class="hero-date">${escapeHtml(formatHeaderDate(now))}</div>
-          <div class="hero-location">${escapeHtml(LOCATION_NAME)}</div>
-        </div>
-        ${getWeatherSvg(weather.icon, { isDay: weather.isDay, size: 108, color: '#FFFFFF', bg: '#111111' })}
-      </div>
-
-      <div class="hero-main">
-        <div class="hero-temp-group">
-          <div class="hero-temp">${weather.temp}°</div>
-          <div class="hero-cond-block">
-            <div class="hero-desc">${escapeHtml(weather.description)}</div>
-            <div class="hero-feels">Sensação ${weather.feelsLike}°</div>
-          </div>
-        </div>
-
-        <div class="hero-metrics">
-          <div class="hero-metric">
-            <span class="hm-label">Máx / Mín</span>
-            <span class="hm-val">${weather.max}° / ${weather.min}°</span>
-          </div>
-          <div class="hero-metric">
-            <span class="hm-label">Umidade</span>
-            <span class="hm-val">${weather.humidity}%</span>
-          </div>
-          <div class="hero-metric">
-            <span class="hm-label">Chuva</span>
-            <span class="hm-val">${weather.rainProb}%</span>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- Gráfico 12h -->
-    <section class="bento-card chart-card">
-      <div class="card-header">
-        <span class="card-kicker">Próximas 12 horas</span>
-        <div class="chart-legend">
-          <span class="legend-item"><span class="legend-line"></span>Temperatura</span>
-          <span class="legend-item"><span class="legend-bar"></span>Prob. chuva</span>
-        </div>
-      </div>
-      ${buildHourlyChartSvg(weather.hourly)}
-    </section>
-
-    <!-- Previsão 3 dias -->
-    <section class="forecast-grid">
-      ${forecastHtml}
-    </section>
-
-    <!-- Agenda Timeline -->
-    <section class="bento-card agenda-card">
-      <div class="agenda-header">
-        <div class="agenda-title">Agenda</div>
-        <div class="agenda-pill">${escapeHtml(countLabel)}</div>
-      </div>
-      <div class="timeline">
-        ${agendaBodyHtml}
-      </div>
-    </section>
-
-    <!-- Rodapé com botões de brilho (- / liga-desliga / +) -->
+function renderFooterBar(timeStr, onPhoto = false) {
+  const btnCls = onPhoto ? 'light-btn on-photo' : 'light-btn';
+  const midCls = onPhoto ? 'footer-center on-photo' : 'footer-center';
+  return `
     <footer class="footer-bar">
-      <div class="light-btn">
+      <div class="${btnCls}">
         <span class="light-btn-sign">−</span>
         <span class="light-btn-label">Luz</span>
       </div>
-      <div class="footer-center">
-        <span class="footer-time">Última atualização às <span class="mono">${escapeHtml(nowParts.timeStr)}</span></span>
+      <div class="${midCls}">
+        <span class="footer-time">Atualizado às <span class="mono">${escapeHtml(timeStr)}</span></span>
         <span class="footer-hint">Toque no centro para ligar/apagar</span>
       </div>
-      <div class="light-btn">
+      <div class="${btnCls}">
         <span class="light-btn-label">Luz</span>
         <span class="light-btn-sign">+</span>
       </div>
     </footer>
-  </div>
+  `;
+}
+
+function wrapDocument(extraCss, bodyHtml) {
+  return `<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+${SHARED_CSS}
+${extraCss}
+</style>
+</head>
+<body>
+${bodyHtml}
 </body>
 </html>`;
 }
 
-// ---------- Pipeline principal ----------
+// ---------- Tela 1: Agenda + Clima (dashboard.png) ----------
 
-async function main() {
-  const now = new Date();
-  console.log(`[dashboard] Gerando imagem Bento Grid em ${TIMEZONE} (${now.toISOString()})...`);
+function buildAgendaHtml({ now, weather, calendar }) {
+  const nowParts = getDateParts(now);
+  const todayKey = nowParts.dateKey;
+  const tomorrowKey = addDaysToDateKey(todayKey, 1);
 
-  const [weather, calendar] = await Promise.all([
-    fetchWeather(now),
-    fetchCalendarEvents(now),
-  ]);
+  const visibleEvents = calendar.events.slice(0, MAX_EVENTS);
+  const hiddenCount = Math.max(0, calendar.events.length - visibleEvents.length);
 
-  console.log(
-    `[dashboard] Clima (${LOCATION_NAME}): ${weather.temp}°C, ${weather.description}, Máx ${weather.max}°/Mín ${weather.min}°, Umidade ${weather.humidity}%, Chuva ${weather.rainProb}% (${weather.hourly.length}h carregadas)`
-  );
+  const groups = [];
+  const groupMap = new Map();
+  for (const ev of visibleEvents) {
+    if (!groupMap.has(ev.dateKey)) {
+      const g = {
+        dateKey: ev.dateKey,
+        label: formatDateKeyLabel(ev.dateKey, todayKey, tomorrowKey),
+        isToday: ev.dateKey === todayKey,
+        items: [],
+      };
+      groupMap.set(ev.dateKey, g);
+      groups.push(g);
+    }
+    groupMap.get(ev.dateKey).items.push(ev);
+  }
 
-  if (calendar.configured) {
-    console.log(`[dashboard] Agenda: ${calendar.events.length} evento(s) nos próximos ${AGENDA_DAYS} dias.`);
+  const forecastHtml = weather.forecast
+    .map((day) => {
+      const label = formatShortDay(day.dateKey, todayKey, tomorrowKey);
+      return `
+        <div class="bento-card forecast-card">
+          <div class="fc-top">
+            <span class="fc-day">${escapeHtml(label)}</span>
+            <span class="fc-rain">${getDropletSvg(16, '#444444')} ${day.rainProb}%</span>
+          </div>
+          <div class="fc-bottom">
+            ${getWeatherSvg(day.icon, { isDay: 1, size: 52, color: '#111111', bg: '#EFEFEF' })}
+            <div class="fc-temps">
+              <span class="fc-max">${day.max}°</span>
+              <span class="fc-min">${day.min}°</span>
+            </div>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+
+  let agendaBodyHtml = '';
+  if (!calendar.configured) {
+    agendaBodyHtml = `
+      <div class="empty-state">
+        <div class="empty-title">Google Agenda não conectada</div>
+        <div class="empty-sub">Defina <span class="mono-inline">GCAL_ICS_URL</span> no <span class="mono-inline">.env</span> ou GitHub Secrets.</div>
+      </div>
+    `;
+  } else if (groups.length === 0) {
+    agendaBodyHtml = `
+      <div class="empty-state">
+        <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="#444444" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M20 6 9 17l-5-5"/>
+        </svg>
+        <div class="empty-title">Agenda livre</div>
+        <div class="empty-sub">Nenhum compromisso nos próximos ${AGENDA_DAYS} dias.</div>
+      </div>
+    `;
   } else {
-    console.warn('[dashboard] AVISO: GCAL_ICS_URL não definida; gerando layout sem compromissos.');
+    agendaBodyHtml = groups
+      .map((group) => {
+        const itemsHtml = group.items
+          .map((ev) => {
+            const timeHtml = ev.allDay
+              ? `<span class="tl-allday">DIA TODO</span>`
+              : `<div class="tl-start">${escapeHtml(ev.startTime)}</div>
+                 <div class="tl-end">${escapeHtml(ev.endTime)}</div>`;
+            const locHtml = ev.location
+              ? `<div class="tl-loc">${escapeHtml(ev.location)}</div>`
+              : '';
+            const rowClasses = [
+              'tl-row',
+              ev.isPast ? 'is-past' : '',
+              ev.isNow ? 'is-now' : '',
+            ]
+              .filter(Boolean)
+              .join(' ');
+            return `
+              <div class="${rowClasses}">
+                <div class="tl-time">${timeHtml}</div>
+                <div class="tl-axis"><span class="tl-dot"></span></div>
+                <div class="tl-body">
+                  <div class="tl-title">${escapeHtml(ev.summary)}</div>
+                  ${locHtml}
+                </div>
+              </div>
+            `;
+          })
+          .join('');
+
+        return `
+          <div class="tl-group">
+            <div class="tl-day-row">
+              <span class="tl-day-badge ${group.isToday ? 'is-today' : ''}">${escapeHtml(group.label)}</span>
+              <span class="tl-day-rule"></span>
+            </div>
+            <div class="tl-items">${itemsHtml}</div>
+          </div>
+        `;
+      })
+      .join('');
+
+    if (hiddenCount > 0) {
+      agendaBodyHtml += `
+        <div class="tl-more">+ ${hiddenCount} outro${hiddenCount > 1 ? 's' : ''} compromisso${hiddenCount > 1 ? 's' : ''} nos próximos ${AGENDA_DAYS} dias</div>
+      `;
+    }
   }
 
-  const html = buildHtml({ now, weather, calendar });
+  const countLabel = calendar.configured
+    ? `${calendar.events.length} ${calendar.events.length === 1 ? 'evento' : 'eventos'} · ${AGENDA_DAYS}d`
+    : 'Aguardando .ics';
 
-  const browser = await chromium.launch({ headless: true });
-  let screenshotBuffer;
-  try {
-    const page = await browser.newPage({
-      viewport: { width: WIDTH, height: HEIGHT },
-      deviceScaleFactor: 1,
-    });
-    await page.setContent(html, { waitUntil: 'networkidle', timeout: 15000 }).catch(() => {});
-    await page.evaluate(() => document.fonts.ready).catch(() => {});
-    screenshotBuffer = await page.screenshot({
-      type: 'png',
-      fullPage: false,
-    });
-  } finally {
-    await browser.close();
+  const extraCss = `
+    .agenda-card {
+      flex: 1;
+      padding: 18px 26px 14px 26px;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .agenda-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 10px;
+    }
+
+    .agenda-title {
+      font-size: 24px;
+      font-weight: 700;
+      letter-spacing: -0.4px;
+      color: #111111;
+    }
+
+    .agenda-pill {
+      font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
+      font-size: 13px;
+      font-weight: 600;
+      color: #333333;
+      background: #E0E0E0;
+      border-radius: 999px;
+      padding: 5px 14px;
+    }
+
+    .timeline {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      overflow: hidden;
+    }
+
+    .tl-group {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .tl-day-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 2px;
+    }
+
+    .tl-day-badge {
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      padding: 4px 12px;
+      border-radius: 999px;
+      background: #DCDCDC;
+      color: #222222;
+      flex-shrink: 0;
+    }
+
+    .tl-day-badge.is-today {
+      background: #111111;
+      color: #FFFFFF;
+    }
+
+    .tl-day-rule {
+      flex: 1;
+      height: 1px;
+      background: #D4D4D4;
+    }
+
+    .tl-items {
+      display: flex;
+      flex-direction: column;
+    }
+
+    .tl-row {
+      display: flex;
+      align-items: stretch;
+      min-height: 44px;
+    }
+
+    .tl-time {
+      width: 108px;
+      flex-shrink: 0;
+      padding: 4px 16px 4px 0;
+      text-align: right;
+      font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+    }
+
+    .tl-start {
+      font-size: 19px;
+      font-weight: 700;
+      color: #111111;
+      line-height: 1.15;
+    }
+
+    .tl-end {
+      font-size: 13px;
+      font-weight: 500;
+      color: #666666;
+      margin-top: 2px;
+    }
+
+    .tl-allday {
+      display: inline-block;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      background: #111111;
+      color: #FFFFFF;
+      border-radius: 8px;
+      padding: 4px 8px;
+      text-align: center;
+    }
+
+    .tl-axis {
+      width: 24px;
+      flex-shrink: 0;
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .tl-axis::before {
+      content: "";
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: 50%;
+      width: 2px;
+      transform: translateX(-50%);
+      background: #C6C6C6;
+    }
+
+    .tl-row:first-child .tl-axis::before { top: 50%; }
+    .tl-row:last-child .tl-axis::before { bottom: 50%; }
+    .tl-row:only-child .tl-axis::before { display: none; }
+
+    .tl-dot {
+      position: relative;
+      z-index: 1;
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: #111111;
+      box-shadow: 0 0 0 4px #EFEFEF;
+    }
+
+    .tl-row.is-now .tl-dot {
+      width: 12px;
+      height: 12px;
+      box-shadow: 0 0 0 3px #EFEFEF, 0 0 0 5px #111111;
+    }
+
+    .tl-row.is-past .tl-dot {
+      background: #EFEFEF;
+      border: 2px solid #888888;
+      box-shadow: 0 0 0 3px #EFEFEF;
+    }
+
+    .tl-body {
+      flex: 1;
+      min-width: 0;
+      padding: 4px 0 4px 16px;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+    }
+
+    .tl-title {
+      font-size: 21px;
+      font-weight: 600;
+      color: #111111;
+      line-height: 1.2;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .tl-loc {
+      margin-top: 2px;
+      font-size: 15px;
+      font-weight: 400;
+      color: #666666;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .tl-row.is-past .tl-title,
+    .tl-row.is-past .tl-start,
+    .tl-row.is-past .tl-end {
+      color: #777777;
+      text-decoration: line-through;
+    }
+
+    .tl-more {
+      margin-top: auto;
+      padding-top: 6px;
+      text-align: center;
+      font-size: 14px;
+      font-weight: 500;
+      color: #555555;
+    }
+
+    .empty-state {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      gap: 10px;
+      padding: 16px 50px;
+    }
+
+    .empty-title { font-size: 22px; font-weight: 600; color: #222222; }
+    .empty-sub { font-size: 16px; color: #666666; line-height: 1.45; }
+    .mono-inline {
+      font-family: "JetBrains Mono", monospace;
+      font-size: 14px;
+      font-weight: 600;
+      background: #E2E2E2;
+      padding: 2px 7px;
+      border-radius: 6px;
+    }
+  `;
+
+  const bodyHtml = `
+    <div class="canvas">
+      ${renderTabBar('agenda')}
+
+      <section class="hero">
+        <div class="hero-top">
+          <div>
+            <div class="hero-date">${escapeHtml(formatHeaderDate(now))}</div>
+            <div class="hero-location">${escapeHtml(LOCATION_NAME)}</div>
+          </div>
+          ${getWeatherSvg(weather.icon, { isDay: weather.isDay, size: 96, color: '#FFFFFF', bg: '#111111' })}
+        </div>
+
+        <div class="hero-main">
+          <div class="hero-temp-group">
+            <div class="hero-temp">${weather.temp}°</div>
+            <div class="hero-cond-block">
+              <div class="hero-desc">${escapeHtml(weather.description)}</div>
+              <div class="hero-feels">Sensação ${weather.feelsLike}°</div>
+            </div>
+          </div>
+
+          <div class="hero-metrics">
+            <div class="hero-metric">
+              <span class="hm-label">Máx / Mín</span>
+              <span class="hm-val">${weather.max}° / ${weather.min}°</span>
+            </div>
+            <div class="hero-metric">
+              <span class="hm-label">Umidade</span>
+              <span class="hm-val">${weather.humidity}%</span>
+            </div>
+            <div class="hero-metric">
+              <span class="hm-label">Chuva</span>
+              <span class="hm-val">${weather.rainProb}%</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="bento-card chart-card">
+        <div class="card-header">
+          <span class="card-kicker">Próximas 12 horas</span>
+          <div class="chart-legend">
+            <span class="legend-item"><span class="legend-line"></span>Temperatura</span>
+            <span class="legend-item"><span class="legend-bar"></span>Prob. chuva</span>
+          </div>
+        </div>
+        ${buildHourlyChartSvg(weather.hourly, 206)}
+      </section>
+
+      <section class="forecast-grid">
+        ${forecastHtml}
+      </section>
+
+      <section class="bento-card agenda-card">
+        <div class="agenda-header">
+          <div class="agenda-title">Agenda</div>
+          <div class="agenda-pill">${escapeHtml(countLabel)}</div>
+        </div>
+        <div class="timeline">
+          ${agendaBodyHtml}
+        </div>
+      </section>
+
+      ${renderFooterBar(nowParts.timeStr)}
+    </div>
+  `;
+
+  return wrapDocument(extraCss, bodyHtml);
+}
+
+// ---------- Tela 2: Somente Clima Tempo Completo (weather.png) ----------
+
+function buildWeatherOnlyHtml({ now, weather }) {
+  const nowParts = getDateParts(now);
+  const todayKey = nowParts.dateKey;
+  const tomorrowKey = addDaysToDateKey(todayKey, 1);
+
+  const forecast6Html = weather.forecast6
+    .map((day) => {
+      const label = formatShortDay(day.dateKey, todayKey, tomorrowKey);
+      return `
+        <div class="bento-card fc6-card">
+          <div class="fc6-top">
+            <div>
+              <div class="fc6-day">${escapeHtml(label)}</div>
+              <div class="fc6-desc">${escapeHtml(day.description)}</div>
+            </div>
+            <span class="fc6-rain">${getDropletSvg(17, '#444444')} ${day.rainProb}%</span>
+          </div>
+          <div class="fc6-bottom">
+            ${getWeatherSvg(day.icon, { isDay: 1, size: 48, color: '#111111', bg: '#EFEFEF' })}
+            <div class="fc6-temps">
+              <span class="fc6-max">${day.max}°</span>
+              <span class="fc6-min">${day.min}°</span>
+            </div>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+
+  const extraCss = `
+    .hero-full {
+      padding: 20px 30px 18px 30px;
+      gap: 12px;
+    }
+
+    .hero-full .hero-temp {
+      font-size: 126px;
+    }
+
+    .hero-metrics-6 {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+      width: 100%;
+    }
+
+    .hero-metrics-6 .hero-metric {
+      padding: 10px 16px;
+      gap: 3px;
+    }
+
+    .hero-metrics-6 .hm-label {
+      font-size: 14px;
+    }
+
+    .hero-metrics-6 .hm-val {
+      font-size: 28px;
+    }
+
+    .fc6-section {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      overflow: hidden;
+    }
+
+    .fc6-title {
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: #444444;
+      padding-left: 6px;
+    }
+
+    .fc6-grid {
+      flex: 1;
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      grid-template-rows: repeat(3, 1fr);
+      gap: 12px;
+    }
+
+    .fc6-card {
+      padding: 12px 20px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+
+    .fc6-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 8px;
+    }
+
+    .fc6-day {
+      font-size: 22px;
+      font-weight: 700;
+      color: #111111;
+      line-height: 1.1;
+    }
+
+    .fc6-desc {
+      margin-top: 2px;
+      font-size: 14px;
+      font-weight: 500;
+      color: #555555;
+    }
+
+    .fc6-rain {
+      font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
+      font-size: 18px;
+      font-weight: 600;
+      color: #333333;
+      white-space: nowrap;
+    }
+
+    .fc6-bottom {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .fc6-temps {
+      font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
+      display: flex;
+      align-items: baseline;
+      gap: 12px;
+    }
+
+    .fc6-max {
+      font-size: 36px;
+      font-weight: 700;
+      color: #111111;
+    }
+
+    .fc6-min {
+      font-size: 24px;
+      font-weight: 500;
+      color: #555555;
+    }
+  `;
+
+  const bodyHtml = `
+    <div class="canvas">
+      ${renderTabBar('weather')}
+
+      <section class="hero hero-full">
+        <div class="hero-top">
+          <div>
+            <div class="hero-date">${escapeHtml(formatHeaderDate(now))}</div>
+            <div class="hero-location">${escapeHtml(LOCATION_NAME)}</div>
+          </div>
+          ${getWeatherSvg(weather.icon, { isDay: weather.isDay, size: 96, color: '#FFFFFF', bg: '#111111' })}
+        </div>
+
+        <div class="hero-main">
+          <div class="hero-temp-group">
+            <div class="hero-temp">${weather.temp}°</div>
+            <div class="hero-cond-block">
+              <div class="hero-desc">${escapeHtml(weather.description)}</div>
+              <div class="hero-feels">Sensação térmica ${weather.feelsLike}°</div>
+            </div>
+          </div>
+
+          <div class="hero-metrics-6">
+            <div class="hero-metric">
+              <span class="hm-label">Máx / Mín</span>
+              <span class="hm-val">${weather.max}° / ${weather.min}°</span>
+            </div>
+            <div class="hero-metric">
+              <span class="hm-label">Umidade</span>
+              <span class="hm-val">${weather.humidity}%</span>
+            </div>
+            <div class="hero-metric">
+              <span class="hm-label">Chuva hoje</span>
+              <span class="hm-val">${weather.rainProb}%</span>
+            </div>
+            <div class="hero-metric">
+              <span class="hm-label">Vento</span>
+              <span class="hm-val">${weather.windSpeed} km/h</span>
+            </div>
+            <div class="hero-metric">
+              <span class="hm-label">Índice UV</span>
+              <span class="hm-val">Máx ${weather.uvMax}</span>
+            </div>
+            <div class="hero-metric">
+              <span class="hm-label">Sol</span>
+              <span class="hm-val">${escapeHtml(weather.sunrise)}·${escapeHtml(weather.sunset)}</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="bento-card chart-card">
+        <div class="card-header">
+          <span class="card-kicker">Próximas 12 horas</span>
+          <div class="chart-legend">
+            <span class="legend-item"><span class="legend-line"></span>Temperatura</span>
+            <span class="legend-item"><span class="legend-bar"></span>Prob. chuva</span>
+          </div>
+        </div>
+        ${buildHourlyChartSvg(weather.hourly, 206)}
+      </section>
+
+      <section class="fc6-section">
+        <div class="fc6-title">Previsão dos próximos 6 dias</div>
+        <div class="fc6-grid">
+          ${forecast6Html}
+        </div>
+      </section>
+
+      ${renderFooterBar(nowParts.timeStr)}
+    </div>
+  `;
+
+  return wrapDocument(extraCss, bodyHtml);
+}
+
+// ---------- Tela 3: Foto de Fundo + Resumo de Tempo e Agenda (photo.png) ----------
+
+function buildPhotoHtml({ now, weather, calendar, wallpaperDataUri }) {
+  const nowParts = getDateParts(now);
+  const todayKey = nowParts.dateKey;
+  const tomorrowKey = addDaysToDateKey(todayKey, 1);
+
+  const upcoming = calendar.events.filter((e) => !e.isPast).slice(0, 3);
+
+  let agendaSummaryHtml = '';
+  if (!calendar.configured) {
+    agendaSummaryHtml = `<div class="ps-empty">Google Agenda não conectada</div>`;
+  } else if (upcoming.length === 0) {
+    agendaSummaryHtml = `<div class="ps-empty">Agenda livre nos próximos ${AGENDA_DAYS} dias</div>`;
+  } else {
+    agendaSummaryHtml = upcoming
+      .map((ev) => {
+        const dayLabel = formatDateKeyLabel(ev.dateKey, todayKey, tomorrowKey);
+        const isToday = ev.dateKey === todayKey;
+        const timeText = ev.allDay ? 'DIA TODO' : ev.startTime;
+        return `
+          <div class="ps-row">
+            <span class="ps-day ${isToday ? 'is-today' : ''}">${escapeHtml(dayLabel)}</span>
+            <span class="ps-time mono">${escapeHtml(timeText)}</span>
+            <span class="ps-title">${escapeHtml(ev.summary)}</span>
+          </div>
+        `;
+      })
+      .join('');
   }
 
-  await fs.mkdir(path.dirname(OUTPUT_PATH), { recursive: true });
+  const bgLayerHtml = wallpaperDataUri
+    ? `<img class="bg-photo" src="${wallpaperDataUri}" alt="">`
+    : `<div class="bg-placeholder">
+        <svg width="88" height="88" viewBox="0 0 24 24" fill="none" stroke="#888888" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="3" width="18" height="18" rx="3"/>
+          <circle cx="9" cy="9" r="2"/>
+          <path d="m21 15-4.5-4.5a2 2 0 0 0-2.8 0L6 18"/>
+        </svg>
+        <div class="bg-ph-title">Adicione sua foto de fundo</div>
+        <div class="bg-ph-sub">Salve sua imagem em <strong>assets/wallpaper.jpg</strong> no repositório (ou defina o Secret <strong>WALLPAPER_URL</strong>) e dê git push.</div>
+      </div>`;
+
+  const extraCss = `
+    .photo-canvas {
+      background: #D8D8D8;
+      justify-content: space-between;
+    }
+
+    .bg-photo {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      z-index: 0;
+    }
+
+    .bg-scrim-top {
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 360px;
+      background: linear-gradient(to bottom, rgba(0,0,0,0.58) 0%, rgba(0,0,0,0.18) 65%, rgba(0,0,0,0) 100%);
+      z-index: 1;
+    }
+
+    .bg-scrim-bottom {
+      position: absolute;
+      bottom: 0;
+      left: 0;
+      right: 0;
+      height: 400px;
+      background: linear-gradient(to top, rgba(0,0,0,0.68) 0%, rgba(0,0,0,0.22) 68%, rgba(0,0,0,0) 100%);
+      z-index: 1;
+    }
+
+    .bg-placeholder {
+      position: absolute;
+      inset: 0;
+      z-index: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      gap: 14px;
+      padding: 60px;
+      background: radial-gradient(circle at 50% 45%, #EAEAEA 0%, #CFCFCF 100%);
+    }
+
+    .bg-ph-title {
+      font-size: 28px;
+      font-weight: 700;
+      color: #222222;
+    }
+
+    .bg-ph-sub {
+      font-size: 19px;
+      color: #444444;
+      max-width: 640px;
+      line-height: 1.5;
+    }
+
+    .photo-fg {
+      position: relative;
+      z-index: 2;
+    }
+
+    .photo-top-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .photo-weather-pill {
+      background: rgba(17, 17, 17, 0.80);
+      color: #FFFFFF;
+      border-radius: 24px;
+      padding: 15px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 18px;
+    }
+
+    .pw-left {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 0;
+    }
+
+    .pw-date {
+      font-size: 25px;
+      font-weight: 600;
+      color: #FFFFFF;
+      line-height: 1.15;
+    }
+
+    .pw-loc {
+      font-size: 14px;
+      font-weight: 600;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: #CCCCCC;
+    }
+
+    .pw-stats {
+      margin-top: 3px;
+      font-size: 18px;
+      font-weight: 500;
+      color: #E4E4E4;
+    }
+
+    .pw-right {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      flex-shrink: 0;
+    }
+
+    .pw-temp {
+      font-size: 80px;
+      font-weight: 800;
+      line-height: 0.88;
+      letter-spacing: -4px;
+      color: #FFFFFF;
+    }
+
+    .photo-bottom-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .photo-agenda-card {
+      background: rgba(255, 255, 255, 0.90);
+      border-radius: 24px;
+      padding: 18px 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .pa-kicker {
+      font-size: 14px;
+      font-weight: 800;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: #444444;
+    }
+
+    .ps-row {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      min-width: 0;
+    }
+
+    .ps-day {
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      padding: 4px 11px;
+      border-radius: 999px;
+      background: #DCDCDC;
+      color: #222222;
+      flex-shrink: 0;
+    }
+
+    .ps-day.is-today {
+      background: #111111;
+      color: #FFFFFF;
+    }
+
+    .ps-time {
+      font-size: 19px;
+      font-weight: 700;
+      color: #111111;
+      flex-shrink: 0;
+      min-width: 66px;
+    }
+
+    .ps-title {
+      font-size: 21px;
+      font-weight: 600;
+      color: #111111;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      flex: 1;
+      min-width: 0;
+    }
+
+    .ps-empty {
+      font-size: 19px;
+      font-weight: 500;
+      color: #444444;
+      padding: 6px 0;
+    }
+  `;
+
+  const bodyHtml = `
+    <div class="canvas photo-canvas">
+      ${bgLayerHtml}
+      ${wallpaperDataUri ? '<div class="bg-scrim-top"></div><div class="bg-scrim-bottom"></div>' : ''}
+
+      <div class="photo-fg photo-top-stack">
+        ${renderTabBar('photo', true)}
+
+        <section class="photo-weather-pill">
+          <div class="pw-left">
+            <div class="pw-date">${escapeHtml(formatHeaderDate(now))}</div>
+            <div class="pw-loc">${escapeHtml(LOCATION_NAME)}</div>
+            <div class="pw-stats">
+              ${escapeHtml(weather.description)} · Máx <span class="mono">${weather.max}°</span> / Mín <span class="mono">${weather.min}°</span> · Chuva <span class="mono">${weather.rainProb}%</span>
+            </div>
+          </div>
+          <div class="pw-right">
+            ${getWeatherSvg(weather.icon, { isDay: weather.isDay, size: 74, color: '#FFFFFF', bg: '#111111' })}
+            <div class="pw-temp">${weather.temp}°</div>
+          </div>
+        </section>
+      </div>
+
+      <div class="photo-fg photo-bottom-stack">
+        <section class="photo-agenda-card">
+          <div class="pa-kicker">Próximos compromissos</div>
+          ${agendaSummaryHtml}
+        </section>
+
+        ${renderFooterBar(nowParts.timeStr, true)}
+      </div>
+    </div>
+  `;
+
+  return wrapDocument(extraCss, bodyHtml);
+}
+
+// ---------- Renderização e exportação Sharp (1072×1448 b-w 8-bit) ----------
+
+async function renderToGrayscalePng(page, html, outPath) {
+  await page.setContent(html, { waitUntil: 'networkidle', timeout: 15000 }).catch(() => {});
+  await page.evaluate(() => document.fonts.ready).catch(() => {});
+
+  const screenshotBuffer = await page.screenshot({
+    type: 'png',
+    fullPage: false,
+  });
 
   await sharp(screenshotBuffer)
     .resize(WIDTH, HEIGHT, { fit: 'cover' })
     .removeAlpha()
     .toColourspace('b-w')
     .png({ compressionLevel: 9, palette: false })
-    .toFile(OUTPUT_PATH);
+    .toFile(outPath);
 
-  const meta = await sharp(OUTPUT_PATH).metadata();
-  console.log(
-    `[dashboard] Salvo em ${OUTPUT_PATH} (${meta.width}x${meta.height}, space=${meta.space}, channels=${meta.channels}, hasAlpha=${meta.hasAlpha}, depth=${meta.depth})`
-  );
-
+  const meta = await sharp(outPath).metadata();
   if (
     meta.width !== WIDTH ||
     meta.height !== HEIGHT ||
     meta.hasAlpha ||
     meta.channels !== 1
   ) {
-    throw new Error(`Formato inválido para eips: ${JSON.stringify(meta)}`);
+    throw new Error(`Formato inválido para eips em ${outPath}: ${JSON.stringify(meta)}`);
+  }
+
+  console.log(
+    `[dashboard] Salvo ${path.basename(outPath)} (${meta.width}x${meta.height}, space=${meta.space}, channels=${meta.channels}, hasAlpha=${meta.hasAlpha})`
+  );
+}
+
+async function main() {
+  const now = new Date();
+  console.log(`[dashboard] Gerando 3 telas E-Ink em ${TIMEZONE} (${now.toISOString()})...`);
+
+  const [weather, calendar, wallpaperDataUri] = await Promise.all([
+    fetchWeather(now),
+    fetchCalendarEvents(now),
+    loadWallpaperDataUri(),
+  ]);
+
+  console.log(
+    `[dashboard] Clima (${LOCATION_NAME}): ${weather.temp}°C, ${weather.description}, Máx ${weather.max}°/Mín ${weather.min}°, Vento ${weather.windSpeed}km/h, UV ${weather.uvMax}`
+  );
+  console.log(
+    `[dashboard] Agenda: ${calendar.configured ? `${calendar.events.length} evento(s) nos próximos ${AGENDA_DAYS} dias` : 'GCAL_ICS_URL não definida'}`
+  );
+
+  await fs.mkdir(PUBLIC_DIR, { recursive: true });
+
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage({
+      viewport: { width: WIDTH, height: HEIGHT },
+      deviceScaleFactor: 1,
+    });
+
+    await renderToGrayscalePng(
+      page,
+      buildAgendaHtml({ now, weather, calendar }),
+      path.join(PUBLIC_DIR, 'dashboard.png')
+    );
+
+    await renderToGrayscalePng(
+      page,
+      buildWeatherOnlyHtml({ now, weather }),
+      path.join(PUBLIC_DIR, 'weather.png')
+    );
+
+    if (wallpaperDataUri) {
+      await renderToGrayscalePng(
+        page,
+        buildPhotoHtml({ now, weather, calendar, wallpaperDataUri }),
+        path.join(PUBLIC_DIR, 'photo.png')
+      );
+    } else {
+      console.log(
+        '[dashboard] Sem wallpaper local (assets/wallpaper.*): pulando public/photo.png (modo privado local).'
+      );
+    }
+  } finally {
+    await browser.close();
   }
 }
 

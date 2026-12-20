@@ -1,13 +1,18 @@
 # Dependências
 node_modules/
 
-# Segredos locais (NUNCA versionar a URL secreta do Google Calendar!)
+# Segredos locais e foto pessoal (NUNCA versionar!)
 .env
 .env.local
 .env.*.local
+.kindle-token
+token
+assets/wallpaper.*
 
-# Imagem gerada localmente (o GitHub Actions publica na branch gh-pages)
+# Imagens geradas localmente (o GitHub Actions publica na branch gh-pages)
 public/dashboard.png
+public/weather.png
+public/photo.png
 
 # Logs e arquivos temporários
 *.log

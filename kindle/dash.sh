@@ -2,21 +2,35 @@
 # ==============================================================================
 # Dashboard E-Ink para Kindle Paperwhite 4 (10ª geração)
 # Recursos:
+#   - 3 abas interativas no topo (troca instantânea offline):
+#       [ Agenda ] (X < 357) | [ Clima Tempo ] (357..715) | [ Foto ] (X > 715)
+#   - Controles de brilho no rodapé (Y >= 1280):
+#       [ - LUZ ] (-4) | [ Centro ] (liga/apaga) | [ LUZ + ] (+4)
 #   - Auto-atualização OTA via GitHub Pages (baixa e aplica novo dash.sh sozinho)
-#   - Controle de brilho por toque na tela (0 -> 6 -> 12 -> 18 -> 24 -> 0)
-#   - Modo economia extrema com rtcwake quando TOUCH_BRIGHTNESS=0
 # ==============================================================================
 
 # --- Configurações (edite no GitHub e dê git push: o Kindle atualiza sozinho!) ---
-IMAGE_URL="https://nicolaskn95.github.io/kindle-dashboard/dashboard.png"
-SCRIPT_URL="https://nicolaskn95.github.io/kindle-dashboard/dash.sh"
+PAGES_BASE_URL="https://nicolaskn95.github.io/kindle-dashboard"
+# A aba "Foto" (/mnt/us/dashboard/photo.png) é 100% local e NUNCA é baixada da internet.
 
-# 1 = mantém luz frontal ativa + toque na tela alterna brilho (0->6->12->18->24->0)
-# 0 = modo economia máxima com suspensão profunda rtcwake (sem luz frontal)
+# 1 = mantém touch ativo (abas no topo + brilho no rodapé) e luz frontal ligada
+# 0 = modo economia máxima com suspensão profunda rtcwake (sem touch/luz)
 TOUCH_BRIGHTNESS=1
 
 # Brilho inicial (0 a 24) caso ainda não exista valor salvo
 DEFAULT_BRIGHTNESS=8
+
+# Passo de aumento/redução ao tocar nos botões [ - ] e [ + ] do rodapé
+BRIGHTNESS_STEP=4
+
+# Zonas de toque (tela 1072x1448)
+TOUCH_TOP_MAX_Y=120
+TOUCH_TAB1_MAX_X=357
+TOUCH_TAB2_MAX_X=715
+
+TOUCH_BAR_MIN_Y=1280
+TOUCH_LEFT_MAX_X=430
+TOUCH_RIGHT_MIN_X=640
 
 # Dispositivo RTC usado quando TOUCH_BRIGHTNESS=0
 RTC_DEV="/dev/rtc1"
@@ -27,23 +41,18 @@ SLEEP_SECONDS=1800
 # Tempo máximo (segundos) aguardando o Wi-Fi conectar
 WIFI_TIMEOUT=45
 
-# Passo de aumento/redução ao tocar nos botões [ - ] e [ + ] do rodapé
-BRIGHTNESS_STEP=4
-
-# Zona vertical do rodapé (tela 1072x1448): toques com Y >= 1280 acionam os botões
-TOUCH_BAR_MIN_Y=1280
-TOUCH_LEFT_MAX_X=430
-TOUCH_RIGHT_MIN_X=640
-
 # Diretório de trabalho no Kindle
 WORK_DIR="/mnt/us/dashboard"
 SELF_SCRIPT="$WORK_DIR/dash.sh"
 TMP_SCRIPT="$WORK_DIR/dash.tmp.sh"
-IMG_FILE="$WORK_DIR/dashboard.png"
-TMP_IMG="$WORK_DIR/dashboard.tmp.png"
+IMG_AGENDA="$WORK_DIR/dashboard.png"
+IMG_WEATHER="$WORK_DIR/weather.png"
+IMG_PHOTO="$WORK_DIR/photo.png"
+TMP_IMG="$WORK_DIR/download.tmp.png"
 LOG_FILE="$WORK_DIR/dash.log"
 BRIGHT_FILE="$WORK_DIR/brightness"
 LAST_ON_FILE="$WORK_DIR/brightness_last_on"
+MODE_FILE="$WORK_DIR/mode"
 PID_FILE="$WORK_DIR/dash.pid"
 TOUCH_PID_FILE="$WORK_DIR/touch.pid"
 
@@ -54,7 +63,6 @@ TOUCH_PID=""
 
 mkdir -p "$WORK_DIR"
 
-# Evita instâncias duplicadas caso dash.sh seja iniciado novamente
 kill_old_instance() {
   if [ -r "$TOUCH_PID_FILE" ]; then
     OLD_TPID="$(cat "$TOUCH_PID_FILE" 2>/dev/null | tr -dc '0-9')"
@@ -105,6 +113,59 @@ cleanup() {
 
 trap cleanup INT TERM
 
+get_mode() {
+  if [ -r "$MODE_FILE" ]; then
+    M="$(cat "$MODE_FILE" 2>/dev/null | tr -dc 'a-z')"
+    case "$M" in
+      agenda|weather|photo) echo "$M"; return ;;
+    esac
+  fi
+  echo "agenda"
+}
+
+get_mode_image() {
+  case "$1" in
+    weather) echo "$IMG_WEATHER" ;;
+    photo)   echo "$IMG_PHOTO" ;;
+    *)       echo "$IMG_AGENDA" ;;
+  esac
+}
+
+render_screen() {
+  MODE="$(get_mode)"
+  TARGET="$(get_mode_image "$MODE")"
+  if [ ! -f "$TARGET" ]; then
+    TARGET="$IMG_AGENDA"
+  fi
+  if [ -f "$TARGET" ]; then
+    log "Renderizando tela [$MODE] ($TARGET)..."
+    eips -c
+    eips -c
+    eips -f -g "$TARGET"
+  else
+    log "AVISO: Nenhuma imagem local disponível para exibir."
+  fi
+}
+
+switch_mode() {
+  NEW_MODE="$1"
+  CUR_MODE="$(get_mode)"
+  TARGET="$(get_mode_image "$NEW_MODE")"
+
+  if [ ! -f "$TARGET" ]; then
+    log "AVISO: Imagem da aba [$NEW_MODE] ainda não foi baixada."
+    return
+  fi
+
+  if [ "$NEW_MODE" = "$CUR_MODE" ]; then
+    return
+  fi
+
+  printf '%s\n' "$NEW_MODE" > "$MODE_FILE" 2>/dev/null || true
+  log "Aba alterada: [$CUR_MODE] -> [$NEW_MODE]"
+  render_screen
+}
+
 get_saved_brightness() {
   if [ "$TOUCH_BRIGHTNESS" != "1" ]; then
     echo 0
@@ -131,7 +192,22 @@ apply_brightness() {
   lipc-set-prop com.lab126.powerd flIntensity "$VAL" 2>/dev/null || true
 }
 
-handle_touch_button() {
+handle_top_tab() {
+  TX="$1"
+  TY="$2"
+  if [ "$TX" -lt "$TOUCH_TAB1_MAX_X" ]; then
+    log "Toque aba [Agenda] (X=$TX, Y=$TY)"
+    switch_mode "agenda"
+  elif [ "$TX" -le "$TOUCH_TAB2_MAX_X" ]; then
+    log "Toque aba [Clima Tempo] (X=$TX, Y=$TY)"
+    switch_mode "weather"
+  else
+    log "Toque aba [Foto] (X=$TX, Y=$TY)"
+    switch_mode "photo"
+  fi
+}
+
+handle_bottom_light() {
   TX="$1"
   TY="$2"
   CUR="$(get_saved_brightness)"
@@ -212,11 +288,11 @@ start_touch_listener() {
 
   TOUCH_DEV="$(find_touch_device)"
   if [ -z "$TOUCH_DEV" ]; then
-    log "AVISO: Dispositivo touchscreen não encontrado; brilho por toque desativado."
+    log "AVISO: Dispositivo touchscreen não encontrado; controles por toque desativados."
     return 1
   fi
 
-  log "Botões de brilho ativos em $TOUCH_DEV (rodapé Y>=$TOUCH_BAR_MIN_Y: [-] -$BRIGHTNESS_STEP | Centro liga/apaga | [+] +$BRIGHTNESS_STEP)."
+  log "Touch ativo em $TOUCH_DEV (Topo Y<=$TOUCH_TOP_MAX_Y: Abas | Rodapé Y>=$TOUCH_BAR_MIN_Y: Brilho)."
   (
     exec 3< "$TOUCH_DEV" || exit 1
     LAST_X=-1
@@ -241,9 +317,12 @@ start_touch_listener() {
           NOW="$(date +%s 2>/dev/null || echo 0)"
           DIFF=$((NOW - LAST_ACT))
           if [ "$DIFF" -ge 1 ] || [ "$DIFF" -lt 0 ]; then
-            if [ "$LAST_Y" -ge "$TOUCH_BAR_MIN_Y" ]; then
+            if [ "$LAST_Y" -le "$TOUCH_TOP_MAX_Y" ]; then
               LAST_ACT="$NOW"
-              handle_touch_button "$LAST_X" "$LAST_Y"
+              handle_top_tab "$LAST_X" "$LAST_Y"
+            elif [ "$LAST_Y" -ge "$TOUCH_BAR_MIN_Y" ]; then
+              LAST_ACT="$NOW"
+              handle_bottom_light "$LAST_X" "$LAST_Y"
             fi
           fi
           LAST_X=-1
@@ -293,9 +372,12 @@ wifi_off() {
   lipc-set-prop com.lab126.cmd wirelessEnable 0 2>/dev/null || true
 }
 
-curl_fetch() {
-  URL="$1"
+fetch_repo_file() {
+  FILENAME="$1"
   OUT="$2"
+  TS="$(date +%s 2>/dev/null || echo 1)"
+  URL="${PAGES_BASE_URL}/${FILENAME}?t=${TS}"
+
   if [ "$CURL_INSECURE" = "1" ]; then
     curl -k -fsSL -H "Cache-Control: no-cache" --connect-timeout 15 --max-time 45 -o "$OUT" "$URL"
   else
@@ -304,18 +386,14 @@ curl_fetch() {
 }
 
 self_update() {
-  [ -n "$SCRIPT_URL" ] || return 0
   rm -f "$TMP_SCRIPT"
-  FETCH_SCRIPT="${SCRIPT_URL}?t=$(date +%s 2>/dev/null || echo 1)"
 
-  if ! curl_fetch "$FETCH_SCRIPT" "$TMP_SCRIPT"; then
+  if ! fetch_repo_file "dash.sh" "$TMP_SCRIPT"; then
     rm -f "$TMP_SCRIPT"
     return 0
   fi
 
-  # Valida cabeçalho #!/bin/sh e sintaxe POSIX antes de aplicar
   if ! head -n 1 "$TMP_SCRIPT" 2>/dev/null | grep -q '^#!/bin/sh'; then
-    log "AVISO OTA: Arquivo baixado não começa com #!/bin/sh; ignorando."
     rm -f "$TMP_SCRIPT"
     return 0
   fi
@@ -345,44 +423,47 @@ is_valid_png() {
   [ "$MAGIC" = "PNG" ]
 }
 
-download_dashboard() {
-  rm -f "$TMP_IMG"
-  FETCH_URL="${IMAGE_URL}?t=$(date +%s 2>/dev/null || echo 1)"
-  log "Baixando $FETCH_URL ..."
+download_one_png() {
+  FILENAME="$1"
+  DEST="$2"
 
-  if ! curl_fetch "$FETCH_URL" "$TMP_IMG"; then
-    log "ERRO: curl falhou ao baixar imagem."
+  rm -f "$TMP_IMG"
+  if ! fetch_repo_file "$FILENAME" "$TMP_IMG"; then
+    log "AVISO: Falha ao baixar $FILENAME."
     rm -f "$TMP_IMG"
     return 1
   fi
 
   if ! is_valid_png "$TMP_IMG"; then
-    log "ERRO: Arquivo baixado não é um PNG válido."
+    log "AVISO: $FILENAME baixado não é um PNG válido."
     rm -f "$TMP_IMG"
     return 1
   fi
 
-  mv -f "$TMP_IMG" "$IMG_FILE"
-  log "Imagem atualizada com sucesso."
+  mv -f "$TMP_IMG" "$DEST"
   return 0
 }
 
-render_screen() {
-  if [ -f "$IMG_FILE" ]; then
-    log "Renderizando imagem na tela E-Ink..."
-    eips -c
-    eips -c
-    eips -f -g "$IMG_FILE"
-  else
-    log "AVISO: Nenhuma imagem local disponível para exibir."
+download_all_screens() {
+  OK=0
+  if download_one_png "dashboard.png" "$IMG_AGENDA"; then
+    OK=1
   fi
+  download_one_png "weather.png" "$IMG_WEATHER" || true
+  # photo.png é mantido 100% local no Kindle (nunca sobrescrito pela nuvem)
+
+  if [ "$OK" = "1" ]; then
+    log "Telas Agenda e Clima sincronizadas com sucesso (photo.png mantido local)."
+    return 0
+  fi
+  return 1
 }
 
 wait_next_cycle() {
   sync
   if [ "$TOUCH_BRIGHTNESS" = "1" ]; then
     apply_brightness "$(get_saved_brightness)"
-    log "Aguardando ${SLEEP_SECONDS}s com tela iluminada e toque ativo..."
+    log "Aguardando ${SLEEP_SECONDS}s (abas + brilho por toque ativos)..."
     sleep "$SLEEP_SECONDS"
     return
   fi
@@ -404,7 +485,7 @@ wait_next_cycle() {
 
 # --- Execução principal ---
 kill_old_instance
-log "=== Iniciando Kindle E-Ink Dashboard (OTA + Touch) ==="
+log "=== Iniciando Kindle E-Ink Dashboard (3 Abas + Brilho + OTA) ==="
 disable_ui_and_light
 start_touch_listener
 
@@ -413,7 +494,7 @@ while true; do
 
   if wifi_on_and_wait; then
     self_update
-    if download_dashboard; then
+    if download_all_screens; then
       render_screen
     fi
   fi
