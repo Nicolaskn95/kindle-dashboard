@@ -10,6 +10,7 @@ on:
     paths:
       - 'generate.mjs'
       - 'package.json'
+      - 'kindle/dash.sh'
       - '.github/workflows/update.yml'
 
 permissions:
@@ -46,7 +47,9 @@ jobs:
           LON: '-47.4526'
           LOCATION_NAME: 'Sorocaba, SP'
           TZ: 'America/Sao_Paulo'
-        run: node generate.mjs
+        run: |
+          node generate.mjs
+          cp kindle/dash.sh public/dash.sh
 
       - name: Deploy public/ to gh-pages
         uses: peaceiris/actions-gh-pages@v4

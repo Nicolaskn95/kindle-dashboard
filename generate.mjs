@@ -18,7 +18,7 @@ const TIMEZONE = process.env.TZ || 'America/Sao_Paulo';
 const GCAL_ICS_URL = (process.env.GCAL_ICS_URL || '').trim();
 const FORECAST_DAYS = 4;
 const AGENDA_DAYS = 7;
-const MAX_EVENTS = 9;
+const MAX_EVENTS = 6;
 const OUTPUT_PATH = path.join(__dirname, 'public', 'dashboard.png');
 
 // ---------- Utilitários de data com timezone explícito ----------
@@ -227,11 +227,11 @@ function buildHourlyChartSvg(hourly) {
   }
 
   const W = 948;
-  const H = 204;
-  const padL = 34;
-  const padR = 34;
-  const padTop = 34;
-  const chartBottom = 152;
+  const H = 228;
+  const padL = 36;
+  const padR = 36;
+  const padTop = 38;
+  const chartBottom = 166;
   const chartH = chartBottom - padTop;
   const count = hourly.length;
   const stepX = count > 1 ? (W - padL - padR) / (count - 1) : 0;
@@ -283,7 +283,7 @@ function buildHourlyChartSvg(hourly) {
     .join('');
 
   // Barras de probabilidade de chuva (cinza claro arredondado)
-  const barW = 28;
+  const barW = 34;
   const maxBarH = chartH * 0.72;
   const barsSvg = pts
     .map((p) => {
@@ -291,25 +291,25 @@ function buildHourlyChartSvg(hourly) {
       if (h < 2) return '';
       const bx = p.x - barW / 2;
       const by = chartBottom - h;
-      return `<rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${barW}" height="${h.toFixed(1)}" rx="6" fill="#CCCCCC"/>`;
+      return `<rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${barW}" height="${h.toFixed(1)}" rx="7" fill="#C8C8C8"/>`;
     })
     .join('');
 
   // Pontos, rótulos de temperatura e eixo X (hora + chuva%)
   const nodesSvg = pts
     .map((p) => {
-      const labelY = Math.max(18, p.y - 13);
+      const labelY = Math.max(24, p.y - 16);
       return `
-        <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="5" fill="#111111" stroke="#EFEFEF" stroke-width="2.5"/>
-        <text x="${p.x.toFixed(1)}" y="${labelY.toFixed(1)}" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="15" font-weight="700" fill="#111111">${p.temp}°</text>
-        <text x="${p.x.toFixed(1)}" y="176" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="14" font-weight="600" fill="#222222">${escapeHtml(p.hourLabel)}</text>
-        <text x="${p.x.toFixed(1)}" y="196" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="12" font-weight="500" fill="#666666">${p.rainProb}%</text>
+        <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="6" fill="#111111" stroke="#EFEFEF" stroke-width="2.8"/>
+        <text x="${p.x.toFixed(1)}" y="${labelY.toFixed(1)}" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="20" font-weight="700" fill="#111111">${p.temp}°</text>
+        <text x="${p.x.toFixed(1)}" y="194" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="18" font-weight="700" fill="#222222">${escapeHtml(p.hourLabel)}</text>
+        <text x="${p.x.toFixed(1)}" y="218" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="16" font-weight="500" fill="#555555">${p.rainProb}%</text>
       `;
     })
     .join('');
 
   return `
-    <svg width="100%" height="204" viewBox="0 0 ${W} ${H}" aria-label="Previsão das próximas 12 horas">
+    <svg width="100%" height="${H}" viewBox="0 0 ${W} ${H}" aria-label="Previsão das próximas 12 horas">
       <defs>
         <linearGradient id="tempFade" x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stop-color="#111111" stop-opacity="0.09"/>
@@ -319,7 +319,7 @@ function buildHourlyChartSvg(hourly) {
       ${gridSvg}
       ${barsSvg}
       <path d="${areaPath}" fill="url(#tempFade)"/>
-      <path d="${linePath}" fill="none" stroke="#111111" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="${linePath}" fill="none" stroke="#111111" stroke-width="3.8" stroke-linecap="round" stroke-linejoin="round"/>
       ${nodesSvg}
     </svg>
   `;
@@ -589,10 +589,10 @@ function buildHtml({ now, weather, calendar }) {
         <div class="bento-card forecast-card">
           <div class="fc-top">
             <span class="fc-day">${escapeHtml(label)}</span>
-            <span class="fc-rain">${getDropletSvg(13, '#555555')} ${day.rainProb}%</span>
+            <span class="fc-rain">${getDropletSvg(17, '#444444')} ${day.rainProb}%</span>
           </div>
           <div class="fc-bottom">
-            ${getWeatherSvg(day.icon, { isDay: 1, size: 42, color: '#111111', bg: '#EFEFEF' })}
+            ${getWeatherSvg(day.icon, { isDay: 1, size: 58, color: '#111111', bg: '#EFEFEF' })}
             <div class="fc-temps">
               <span class="fc-max">${day.max}°</span>
               <span class="fc-min">${day.min}°</span>
@@ -714,10 +714,10 @@ function buildHtml({ now, weather, calendar }) {
   .canvas {
     width: ${WIDTH}px;
     height: ${HEIGHT}px;
-    padding: 28px 30px 20px 30px;
+    padding: 22px 28px 16px 28px;
     display: flex;
     flex-direction: column;
-    gap: 18px;
+    gap: 14px;
     background: #FFFFFF;
   }
 
@@ -731,10 +731,10 @@ function buildHtml({ now, weather, calendar }) {
     background: #111111;
     color: #FFFFFF;
     border-radius: 28px;
-    padding: 30px 36px 26px 36px;
+    padding: 24px 32px 22px 32px;
     display: flex;
     flex-direction: column;
-    gap: 22px;
+    gap: 16px;
   }
 
   .hero-top {
@@ -744,90 +744,88 @@ function buildHtml({ now, weather, calendar }) {
   }
 
   .hero-date {
-    font-size: 27px;
-    font-weight: 500;
-    letter-spacing: -0.4px;
+    font-size: 32px;
+    font-weight: 600;
+    letter-spacing: -0.5px;
     color: #FFFFFF;
-    line-height: 1.2;
+    line-height: 1.15;
   }
 
   .hero-location {
-    margin-top: 6px;
-    font-size: 15px;
+    margin-top: 8px;
+    font-size: 18px;
     font-weight: 600;
     letter-spacing: 0.14em;
     text-transform: uppercase;
-    color: #B0B0B0;
+    color: #B8B8B8;
   }
 
   .hero-main {
     display: flex;
-    align-items: flex-end;
-    justify-content: space-between;
-    gap: 24px;
+    flex-direction: column;
+    gap: 18px;
   }
 
   .hero-temp-group {
     display: flex;
     align-items: center;
-    gap: 22px;
+    gap: 28px;
   }
 
   .hero-temp {
-    font-size: 112px;
+    font-size: 136px;
     font-weight: 800;
-    line-height: 0.88;
-    letter-spacing: -5px;
+    line-height: 0.86;
+    letter-spacing: -6px;
     color: #FFFFFF;
   }
 
   .hero-cond-block {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 8px;
   }
 
   .hero-desc {
-    font-size: 28px;
+    font-size: 36px;
     font-weight: 600;
     color: #FFFFFF;
-    line-height: 1.15;
+    line-height: 1.1;
   }
 
   .hero-feels {
-    font-size: 18px;
+    font-size: 22px;
     font-weight: 400;
-    color: #BDBDBD;
+    color: #C4C4C4;
   }
 
   .hero-metrics {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
-    gap: 12px;
-    width: 400px;
-    flex-shrink: 0;
+    gap: 16px;
+    width: 100%;
   }
 
   .hero-metric {
     background: #222222;
-    border-radius: 16px;
-    padding: 12px 14px;
+    border-radius: 18px;
+    padding: 13px 20px;
     display: flex;
     flex-direction: column;
     gap: 4px;
   }
 
   .hm-label {
-    font-size: 12px;
+    font-size: 16px;
     font-weight: 600;
     letter-spacing: 0.09em;
     text-transform: uppercase;
-    color: #A8A8A8;
+    color: #B4B4B4;
   }
 
   .hm-val {
     font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
-    font-size: 22px;
+    font-size: 34px;
     font-weight: 700;
     color: #FFFFFF;
     white-space: nowrap;
@@ -835,50 +833,50 @@ function buildHtml({ now, weather, calendar }) {
 
   /* ---- 2. Gráfico 12 Horas ---- */
   .chart-card {
-    padding: 20px 26px 14px 26px;
+    padding: 16px 24px 10px 24px;
   }
 
   .card-header {
     display: flex;
     justify-content: space-between;
     align-items: center;
-    margin-bottom: 10px;
+    margin-bottom: 6px;
   }
 
   .card-kicker {
-    font-size: 14px;
+    font-size: 18px;
     font-weight: 700;
-    letter-spacing: 0.12em;
+    letter-spacing: 0.1em;
     text-transform: uppercase;
-    color: #444444;
+    color: #333333;
   }
 
   .chart-legend {
     display: flex;
     align-items: center;
-    gap: 18px;
-    font-size: 13px;
+    gap: 20px;
+    font-size: 16px;
     font-weight: 500;
-    color: #555555;
+    color: #444444;
   }
 
   .legend-item {
     display: flex;
     align-items: center;
-    gap: 7px;
+    gap: 8px;
   }
 
   .legend-line {
-    width: 16px;
-    height: 3px;
+    width: 20px;
+    height: 3.5px;
     border-radius: 2px;
     background: #111111;
     display: inline-block;
   }
 
   .legend-bar {
-    width: 12px;
-    height: 12px;
+    width: 14px;
+    height: 14px;
     border-radius: 3px;
     background: #C4C4C4;
     display: inline-block;
@@ -888,7 +886,7 @@ function buildHtml({ now, weather, calendar }) {
     padding: 40px 0;
     text-align: center;
     color: #666666;
-    font-size: 16px;
+    font-size: 18px;
   }
 
   /* ---- 3. Previsão 3 Dias ---- */
@@ -899,10 +897,10 @@ function buildHtml({ now, weather, calendar }) {
   }
 
   .forecast-card {
-    padding: 18px 22px;
+    padding: 16px 22px;
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 10px;
   }
 
   .fc-top {
@@ -912,16 +910,16 @@ function buildHtml({ now, weather, calendar }) {
   }
 
   .fc-day {
-    font-size: 18px;
+    font-size: 24px;
     font-weight: 700;
     color: #111111;
   }
 
   .fc-rain {
     font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
-    font-size: 14px;
+    font-size: 19px;
     font-weight: 600;
-    color: #555555;
+    color: #444444;
   }
 
   .fc-bottom {
@@ -934,25 +932,25 @@ function buildHtml({ now, weather, calendar }) {
     font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
     display: flex;
     align-items: baseline;
-    gap: 10px;
+    gap: 12px;
   }
 
   .fc-max {
-    font-size: 28px;
+    font-size: 38px;
     font-weight: 700;
     color: #111111;
   }
 
   .fc-min {
-    font-size: 20px;
+    font-size: 27px;
     font-weight: 500;
-    color: #666666;
+    color: #555555;
   }
 
   /* ---- 4. Agenda Estilo Timeline ---- */
   .agenda-card {
     flex: 1;
-    padding: 24px 30px 20px 30px;
+    padding: 20px 28px 16px 28px;
     display: flex;
     flex-direction: column;
     overflow: hidden;
@@ -962,7 +960,7 @@ function buildHtml({ now, weather, calendar }) {
     display: flex;
     justify-content: space-between;
     align-items: center;
-    margin-bottom: 18px;
+    margin-bottom: 12px;
   }
 
   .agenda-title {
@@ -986,21 +984,21 @@ function buildHtml({ now, weather, calendar }) {
     flex: 1;
     display: flex;
     flex-direction: column;
-    gap: 14px;
+    gap: 10px;
     overflow: hidden;
   }
 
   .tl-group {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 4px;
   }
 
   .tl-day-row {
     display: flex;
     align-items: center;
     gap: 12px;
-    margin-bottom: 4px;
+    margin-bottom: 2px;
   }
 
   .tl-day-badge {
@@ -1034,13 +1032,13 @@ function buildHtml({ now, weather, calendar }) {
   .tl-row {
     display: flex;
     align-items: stretch;
-    min-height: 54px;
+    min-height: 46px;
   }
 
   .tl-time {
     width: 110px;
     flex-shrink: 0;
-    padding: 8px 18px 10px 0;
+    padding: 5px 18px 6px 0;
     text-align: right;
     font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
     display: flex;
@@ -1132,7 +1130,7 @@ function buildHtml({ now, weather, calendar }) {
   .tl-body {
     flex: 1;
     min-width: 0;
-    padding: 8px 0 10px 18px;
+    padding: 5px 0 6px 18px;
     display: flex;
     flex-direction: column;
     justify-content: center;
@@ -1209,16 +1207,65 @@ function buildHtml({ now, weather, calendar }) {
     border-radius: 6px;
   }
 
-  /* ---- 5. Rodapé Minimalista ---- */
-  .footer {
+  /* ---- 5. Rodapé com Controles de Luz ---- */
+  .footer-bar {
     display: flex;
-    justify-content: center;
     align-items: center;
+    justify-content: space-between;
+    gap: 16px;
     padding-top: 2px;
-    font-size: 14px;
-    font-weight: 400;
-    color: #666666;
+  }
+
+  .light-btn {
+    width: 210px;
+    height: 62px;
+    background: #E8E8E8;
+    border-radius: 20px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    color: #111111;
+    flex-shrink: 0;
+  }
+
+  .light-btn-sign {
+    font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
+    font-size: 30px;
+    font-weight: 700;
+    line-height: 1;
+  }
+
+  .light-btn-label {
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: #333333;
+  }
+
+  .footer-center {
+    flex: 1;
+    text-align: center;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+  }
+
+  .footer-time {
+    font-size: 16px;
+    font-weight: 500;
+    color: #555555;
     letter-spacing: 0.02em;
+  }
+
+  .footer-hint {
+    font-size: 13px;
+    font-weight: 500;
+    color: #777777;
+    letter-spacing: 0.04em;
   }
 </style>
 </head>
@@ -1231,7 +1278,7 @@ function buildHtml({ now, weather, calendar }) {
           <div class="hero-date">${escapeHtml(formatHeaderDate(now))}</div>
           <div class="hero-location">${escapeHtml(LOCATION_NAME)}</div>
         </div>
-        ${getWeatherSvg(weather.icon, { isDay: weather.isDay, size: 84, color: '#FFFFFF', bg: '#111111' })}
+        ${getWeatherSvg(weather.icon, { isDay: weather.isDay, size: 108, color: '#FFFFFF', bg: '#111111' })}
       </div>
 
       <div class="hero-main">
@@ -1246,7 +1293,7 @@ function buildHtml({ now, weather, calendar }) {
         <div class="hero-metrics">
           <div class="hero-metric">
             <span class="hm-label">Máx / Mín</span>
-            <span class="hm-val">${weather.max}°/${weather.min}°</span>
+            <span class="hm-val">${weather.max}° / ${weather.min}°</span>
           </div>
           <div class="hero-metric">
             <span class="hm-label">Umidade</span>
@@ -1288,9 +1335,20 @@ function buildHtml({ now, weather, calendar }) {
       </div>
     </section>
 
-    <!-- Rodapé minimalista -->
-    <footer class="footer">
-      <span>Última atualização às <span class="mono">${escapeHtml(nowParts.timeStr)}</span></span>
+    <!-- Rodapé com botões de brilho (- / liga-desliga / +) -->
+    <footer class="footer-bar">
+      <div class="light-btn">
+        <span class="light-btn-sign">−</span>
+        <span class="light-btn-label">Luz</span>
+      </div>
+      <div class="footer-center">
+        <span class="footer-time">Última atualização às <span class="mono">${escapeHtml(nowParts.timeStr)}</span></span>
+        <span class="footer-hint">Toque no centro para ligar/apagar</span>
+      </div>
+      <div class="light-btn">
+        <span class="light-btn-label">Luz</span>
+        <span class="light-btn-sign">+</span>
+      </div>
     </footer>
   </div>
 </body>
