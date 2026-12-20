@@ -4,14 +4,20 @@
 # Recursos:
 #   - 3 abas interativas no topo (troca instantânea offline):
 #       [ Agenda ] (X < 357) | [ Clima Tempo ] (357..715) | [ Foto ] (X > 715)
-#   - Controles de brilho no rodapé (Y >= 1280):
-#       [ - LUZ ] (-4) | [ Centro ] (liga/apaga) | [ LUZ + ] (+4)
+#   - Na aba Clima Tempo, chave acima do rodapé (Y 1260..1364):
+#       [ Visão Geral ] (X < 536) | [ Hoje · Tela Inteira ] (X >= 536)
+#   - Controles de brilho e cor no rodapé (Y >= 1365):
+#       [ - LUZ ] (-4) | [ COR ] (inverte cor) | [ Centro ] (liga/apaga) | [ LUZ + ] (+4)
 #   - Auto-atualização OTA via GitHub Pages (baixa e aplica novo dash.sh sozinho)
 # ==============================================================================
 
 # --- Configurações (edite no GitHub e dê git push: o Kindle atualiza sozinho!) ---
 PAGES_BASE_URL="https://nicolaskn95.github.io/kindle-dashboard"
 # A aba "Foto" (/mnt/us/dashboard/photo.png) é 100% local e NUNCA é baixada da internet.
+
+# 1 = baixa e aplica dash.sh automaticamente do GitHub Pages (OTA)
+# 0 = desativa OTA
+AUTO_UPDATE=1
 
 # 1 = mantém touch ativo (abas no topo + brilho no rodapé) e luz frontal ligada
 # 0 = modo economia máxima com suspensão profunda rtcwake (sem touch/luz)
@@ -28,9 +34,20 @@ TOUCH_TOP_MAX_Y=120
 TOUCH_TAB1_MAX_X=357
 TOUCH_TAB2_MAX_X=715
 
-TOUCH_BAR_MIN_Y=1280
-TOUCH_LEFT_MAX_X=430
-TOUCH_RIGHT_MIN_X=640
+TOUCH_WEATHER_SWITCH_MIN_Y=1260
+TOUCH_WEATHER_SWITCH_MAX_Y=1364
+TOUCH_WEATHER_MID_X=536
+
+TOUCH_BAR_MIN_Y=1365
+TOUCH_LEFT_MAX_X=250
+TOUCH_INVERT_MAX_X=415
+TOUCH_RIGHT_MIN_X=820
+
+# Binário FBInk (copiado para /var/tmp porque /mnt/us pode estar montado noexec)
+FBINK_SRC="/mnt/us/libkh/bin/fbink"
+FBINK_BIN="/var/tmp/dash-fbink"
+BTN_INVERT_X=254
+BTN_INVERT_Y=1372
 
 # Dispositivo RTC usado quando TOUCH_BRIGHTNESS=0
 RTC_DEV="/dev/rtc1"
@@ -47,12 +64,15 @@ SELF_SCRIPT="$WORK_DIR/dash.sh"
 TMP_SCRIPT="$WORK_DIR/dash.tmp.sh"
 IMG_AGENDA="$WORK_DIR/dashboard.png"
 IMG_WEATHER="$WORK_DIR/weather.png"
+IMG_WEATHER_DAY="$WORK_DIR/weather_day.png"
 IMG_PHOTO="$WORK_DIR/photo.png"
+BTN_INVERT="$WORK_DIR/btn_invert.png"
 TMP_IMG="$WORK_DIR/download.tmp.png"
 LOG_FILE="$WORK_DIR/dash.log"
 BRIGHT_FILE="$WORK_DIR/brightness"
 LAST_ON_FILE="$WORK_DIR/brightness_last_on"
 MODE_FILE="$WORK_DIR/mode"
+WEATHER_VIEW_FILE="$WORK_DIR/weather_view"
 PID_FILE="$WORK_DIR/dash.pid"
 TOUCH_PID_FILE="$WORK_DIR/touch.pid"
 
@@ -123,12 +143,91 @@ get_mode() {
   echo "agenda"
 }
 
+get_weather_view() {
+  if [ -r "$WEATHER_VIEW_FILE" ]; then
+    V="$(cat "$WEATHER_VIEW_FILE" 2>/dev/null | tr -dc 'a-z')"
+    case "$V" in
+      overview|day) echo "$V"; return ;;
+    esac
+  fi
+  echo "overview"
+}
+
 get_mode_image() {
   case "$1" in
-    weather) echo "$IMG_WEATHER" ;;
+    weather)
+      if [ "$(get_weather_view)" = "day" ] && [ -f "$IMG_WEATHER_DAY" ]; then
+        echo "$IMG_WEATHER_DAY"
+      else
+        echo "$IMG_WEATHER"
+      fi
+      ;;
     photo)   echo "$IMG_PHOTO" ;;
     *)       echo "$IMG_AGENDA" ;;
   esac
+}
+
+setup_fbink() {
+  if [ -f "$FBINK_SRC" ]; then
+    cp -f "$FBINK_SRC" "$FBINK_BIN" 2>/dev/null || true
+    chmod 755 "$FBINK_BIN" 2>/dev/null || true
+  fi
+  if [ ! -x "$FBINK_BIN" ] && command -v fbink >/dev/null 2>&1; then
+    FBINK_BIN="$(command -v fbink)"
+  fi
+  if [ -x "$FBINK_BIN" ]; then
+    log "Renderizador FBInk pronto em $FBINK_BIN."
+  else
+    log "AVISO: FBInk indisponível; usando eips (inversão por botão limitada)."
+  fi
+}
+
+get_invert_file() {
+  echo "$WORK_DIR/invert_$1"
+}
+
+get_invert() {
+  M="$1"
+  F="$(get_invert_file "$M")"
+  if [ -r "$F" ]; then
+    VAL="$(cat "$F" 2>/dev/null | tr -dc '0-1')"
+    if [ "$VAL" = "1" ] || [ "$VAL" = "0" ]; then
+      echo "$VAL"
+      return
+    fi
+  fi
+  echo "0"
+}
+
+toggle_invert() {
+  CUR_MODE="$(get_mode)"
+  CUR_INV="$(get_invert "$CUR_MODE")"
+  if [ "$CUR_INV" = "1" ]; then
+    NEXT_INV="0"
+  else
+    NEXT_INV="1"
+  fi
+  printf '%s\n' "$NEXT_INV" > "$(get_invert_file "$CUR_MODE")" 2>/dev/null || true
+  log "Botão [COR] (aba $CUR_MODE): inversão $CUR_INV -> $NEXT_INV."
+  render_screen
+}
+
+switch_weather_view() {
+  NEW_VIEW="$1"
+  CUR_VIEW="$(get_weather_view)"
+
+  if [ "$NEW_VIEW" = "day" ] && [ ! -f "$IMG_WEATHER_DAY" ]; then
+    log "AVISO: Imagem weather_day.png ainda não foi baixada."
+    return
+  fi
+
+  if [ "$NEW_VIEW" = "$CUR_VIEW" ]; then
+    return
+  fi
+
+  printf '%s\n' "$NEW_VIEW" > "$WEATHER_VIEW_FILE" 2>/dev/null || true
+  log "Clima Tempo alterado: [$CUR_VIEW] -> [$NEW_VIEW]"
+  render_screen
 }
 
 render_screen() {
@@ -137,14 +236,39 @@ render_screen() {
   if [ ! -f "$TARGET" ]; then
     TARGET="$IMG_AGENDA"
   fi
-  if [ -f "$TARGET" ]; then
-    log "Renderizando tela [$MODE] ($TARGET)..."
-    eips -c
-    eips -c
-    eips -f -g "$TARGET"
-  else
+  if [ ! -f "$TARGET" ]; then
     log "AVISO: Nenhuma imagem local disponível para exibir."
+    return
   fi
+
+  INV="$(get_invert "$MODE")"
+  if [ -x "$FBINK_BIN" ]; then
+    if [ "$INV" = "1" ]; then
+      log "Renderizando tela [$MODE] ($TARGET) [fbink invertido]..."
+      if "$FBINK_BIN" -q -b -c -h -g "file=$TARGET"; then
+        if [ "$MODE" = "photo" ] && [ -f "$BTN_INVERT" ]; then
+          "$FBINK_BIN" -q -b -h -g "file=$BTN_INVERT,x=$BTN_INVERT_X,y=$BTN_INVERT_Y" 2>/dev/null || true
+        fi
+        "$FBINK_BIN" -q -fs
+        return
+      fi
+    else
+      log "Renderizando tela [$MODE] ($TARGET) [fbink normal]..."
+      if "$FBINK_BIN" -q -b -c -g "file=$TARGET"; then
+        if [ "$MODE" = "photo" ] && [ -f "$BTN_INVERT" ]; then
+          "$FBINK_BIN" -q -b -g "file=$BTN_INVERT,x=$BTN_INVERT_X,y=$BTN_INVERT_Y" 2>/dev/null || true
+        fi
+        "$FBINK_BIN" -q -fs
+        return
+      fi
+    fi
+    log "AVISO: FBInk falhou ao renderizar $TARGET; usando fallback eips."
+  fi
+
+  log "Renderizando tela [$MODE] ($TARGET) [eips]..."
+  eips -c
+  eips -c
+  eips -f -g "$TARGET"
 }
 
 switch_mode() {
@@ -207,6 +331,21 @@ handle_top_tab() {
   fi
 }
 
+handle_weather_switch() {
+  TX="$1"
+  TY="$2"
+  if [ "$(get_mode)" != "weather" ]; then
+    return
+  fi
+  if [ "$TX" -lt "$TOUCH_WEATHER_MID_X" ]; then
+    log "Toque Clima [Visão Geral] (X=$TX, Y=$TY)"
+    switch_weather_view "overview"
+  else
+    log "Toque Clima [Hoje · Tela Inteira] (X=$TX, Y=$TY)"
+    switch_weather_view "day"
+  fi
+}
+
 handle_bottom_light() {
   TX="$1"
   TY="$2"
@@ -217,6 +356,9 @@ handle_bottom_light() {
     [ "$NEXT" -lt 0 ] && NEXT=0
     apply_brightness "$NEXT"
     log "Botão [-] (X=$TX, Y=$TY): brilho $CUR -> $NEXT/24."
+  elif [ "$TX" -lt "$TOUCH_INVERT_MAX_X" ]; then
+    log "Toque botão [COR] (X=$TX, Y=$TY)"
+    toggle_invert
   elif [ "$TX" -gt "$TOUCH_RIGHT_MIN_X" ]; then
     NEXT=$((CUR + BRIGHTNESS_STEP))
     [ "$NEXT" -gt 24 ] && NEXT=24
@@ -320,6 +462,11 @@ start_touch_listener() {
             if [ "$LAST_Y" -le "$TOUCH_TOP_MAX_Y" ]; then
               LAST_ACT="$NOW"
               handle_top_tab "$LAST_X" "$LAST_Y"
+            elif [ "$LAST_Y" -ge "$TOUCH_WEATHER_SWITCH_MIN_Y" ] && [ "$LAST_Y" -le "$TOUCH_WEATHER_SWITCH_MAX_Y" ]; then
+              if [ "$(get_mode)" = "weather" ]; then
+                LAST_ACT="$NOW"
+                handle_weather_switch "$LAST_X" "$LAST_Y"
+              fi
             elif [ "$LAST_Y" -ge "$TOUCH_BAR_MIN_Y" ]; then
               LAST_ACT="$NOW"
               handle_bottom_light "$LAST_X" "$LAST_Y"
@@ -386,6 +533,7 @@ fetch_repo_file() {
 }
 
 self_update() {
+  [ "$AUTO_UPDATE" = "1" ] || return 0
   rm -f "$TMP_SCRIPT"
 
   if ! fetch_repo_file "dash.sh" "$TMP_SCRIPT"; then
@@ -440,21 +588,48 @@ download_one_png() {
     return 1
   fi
 
+  if [ -f "$DEST" ] && cmp -s "$TMP_IMG" "$DEST"; then
+    rm -f "$TMP_IMG"
+    return 2
+  fi
+
   mv -f "$TMP_IMG" "$DEST"
   return 0
 }
 
 download_all_screens() {
   OK=0
-  if download_one_png "dashboard.png" "$IMG_AGENDA"; then
+  CHANGED=0
+
+  download_one_png "dashboard.png" "$IMG_AGENDA"
+  RC1=$?
+  if [ "$RC1" -eq 0 ]; then
+    OK=1
+    CHANGED=1
+  elif [ "$RC1" -eq 2 ]; then
     OK=1
   fi
-  download_one_png "weather.png" "$IMG_WEATHER" || true
+
+  download_one_png "weather.png" "$IMG_WEATHER"
+  RC2=$?
+  if [ "$RC2" -eq 0 ]; then
+    CHANGED=1
+  fi
+
+  download_one_png "weather_day.png" "$IMG_WEATHER_DAY"
+  RC3=$?
+  if [ "$RC3" -eq 0 ]; then
+    CHANGED=1
+  fi
   # photo.png é mantido 100% local no Kindle (nunca sobrescrito pela nuvem)
 
   if [ "$OK" = "1" ]; then
-    log "Telas Agenda e Clima sincronizadas com sucesso (photo.png mantido local)."
-    return 0
+    if [ "$CHANGED" = "1" ]; then
+      log "Telas Agenda e Clima (Geral + Dia) atualizadas (photo.png mantido local)."
+      return 0
+    fi
+    log "Telas Agenda e Clima sem alteração no servidor (photo.png mantido local)."
+    return 2
   fi
   return 1
 }
@@ -485,9 +660,11 @@ wait_next_cycle() {
 
 # --- Execução principal ---
 kill_old_instance
-log "=== Iniciando Kindle E-Ink Dashboard (3 Abas + Brilho + OTA) ==="
+log "=== Iniciando Kindle E-Ink Dashboard (3 Abas + Clima Dia + Brilho + Cor + OTA) ==="
 disable_ui_and_light
+setup_fbink
 start_touch_listener
+render_screen
 
 while true; do
   trim_log

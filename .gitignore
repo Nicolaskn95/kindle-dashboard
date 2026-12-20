@@ -12,6 +12,7 @@ assets/wallpaper.*
 # Imagens geradas localmente (o GitHub Actions publica na branch gh-pages)
 public/dashboard.png
 public/weather.png
+public/weather_day.png
 public/photo.png
 
 # Logs e arquivos temporários

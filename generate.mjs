@@ -744,6 +744,52 @@ const SHARED_CSS = `
     background: rgba(255, 255, 255, 0.90);
   }
 
+  .cor-btn {
+    width: 150px;
+    height: 60px;
+    background: #E8E8E8;
+    border-radius: 20px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    color: #222222;
+    flex-shrink: 0;
+  }
+
+  .cor-btn.on-photo {
+    background: rgba(255, 255, 255, 0.90);
+  }
+
+  /* ---- Chave Visão Geral / Dia (Tela Inteira) no Clima Tempo (Y=1298..1354) ---- */
+  .weather-switch {
+    height: 54px;
+    background: #E8E8E8;
+    border-radius: 18px;
+    padding: 5px;
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .ws-item {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    border-radius: 14px;
+    font-size: 17px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    color: #444444;
+  }
+
+  .ws-item.active {
+    background: #111111;
+    color: #FFFFFF;
+  }
+
   .light-btn-sign {
     font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
     font-size: 30px;
@@ -1029,14 +1075,31 @@ function renderTabBar(activeTab, onPhoto = false) {
   `;
 }
 
+function renderWeatherViewToggle(activeView = 'overview') {
+  return `
+    <div class="weather-switch">
+      <div class="ws-item ${activeView === 'overview' ? 'active' : ''}">Visão Geral</div>
+      <div class="ws-item ${activeView === 'day' ? 'active' : ''}">Hoje · Tela Inteira</div>
+    </div>
+  `;
+}
+
 function renderFooterBar(timeStr, onPhoto = false) {
   const btnCls = onPhoto ? 'light-btn on-photo' : 'light-btn';
+  const corCls = onPhoto ? 'cor-btn on-photo' : 'cor-btn';
   const midCls = onPhoto ? 'footer-center on-photo' : 'footer-center';
   return `
     <footer class="footer-bar">
       <div class="${btnCls}">
         <span class="light-btn-sign">−</span>
         <span class="light-btn-label">Luz</span>
+      </div>
+      <div class="${corCls}">
+        <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="12" cy="12" r="9.5" fill="none" stroke="#222222" stroke-width="2.4"/>
+          <path d="M12 2.5 A9.5 9.5 0 0 0 12 21.5 Z" fill="#222222"/>
+        </svg>
+        <span class="light-btn-label">Cor</span>
       </div>
       <div class="${midCls}">
         <span class="footer-time">Atualizado às <span class="mono">${escapeHtml(timeStr)}</span></span>
@@ -1762,12 +1825,12 @@ function buildWeatherOnlyHtml({ now, weather }) {
 
   const extraCss = `
     .hero-full {
-      padding: 20px 30px 18px 30px;
-      gap: 12px;
+      padding: 18px 28px 16px 28px;
+      gap: 10px;
     }
 
     .hero-full .hero-temp {
-      font-size: 126px;
+      font-size: 118px;
     }
 
     .hero-metrics-6 {
@@ -1778,28 +1841,28 @@ function buildWeatherOnlyHtml({ now, weather }) {
     }
 
     .hero-metrics-6 .hero-metric {
-      padding: 10px 16px;
-      gap: 3px;
+      padding: 9px 16px;
+      gap: 2px;
     }
 
     .hero-metrics-6 .hm-label {
-      font-size: 14px;
+      font-size: 13px;
     }
 
     .hero-metrics-6 .hm-val {
-      font-size: 28px;
+      font-size: 27px;
     }
 
     .fc6-section {
       flex: 1;
       display: flex;
       flex-direction: column;
-      gap: 10px;
+      gap: 8px;
       overflow: hidden;
     }
 
     .fc6-title {
-      font-size: 16px;
+      font-size: 15px;
       font-weight: 700;
       letter-spacing: 0.1em;
       text-transform: uppercase;
@@ -1812,11 +1875,11 @@ function buildWeatherOnlyHtml({ now, weather }) {
       display: grid;
       grid-template-columns: repeat(2, 1fr);
       grid-template-rows: repeat(3, 1fr);
-      gap: 12px;
+      gap: 10px;
     }
 
     .fc6-card {
-      padding: 12px 20px;
+      padding: 10px 18px;
       display: flex;
       flex-direction: column;
       justify-content: space-between;
@@ -1936,7 +1999,7 @@ function buildWeatherOnlyHtml({ now, weather }) {
             <span class="legend-item"><span class="legend-bar"></span>Prob. chuva</span>
           </div>
         </div>
-        ${buildHourlyChartSvg(weather.hourly, 206)}
+        ${buildHourlyChartSvg(weather.hourly, 186)}
       </section>
 
       <section class="fc6-section">
@@ -1946,6 +2009,175 @@ function buildWeatherOnlyHtml({ now, weather }) {
         </div>
       </section>
 
+      ${renderWeatherViewToggle('overview')}
+      ${renderFooterBar(nowParts.timeStr)}
+    </div>
+  `;
+
+  return wrapDocument(extraCss, bodyHtml);
+}
+
+// ---------- Tela 2B: Clima do Dia em Tela Inteira (weather_day.png) ----------
+
+function buildWeatherDayHtml({ now, weather }) {
+  const nowParts = getDateParts(now);
+
+  const extraCss = `
+    .day-hero {
+      flex: 1;
+      padding: 34px 36px 30px 36px;
+      justify-content: space-between;
+      gap: 24px;
+    }
+
+    .day-hero .hero-date {
+      font-size: 40px;
+      font-weight: 700;
+      letter-spacing: -0.8px;
+    }
+
+    .day-hero .hero-location {
+      margin-top: 8px;
+      font-size: 20px;
+      letter-spacing: 0.16em;
+    }
+
+    .day-center {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 28px;
+      padding: 10px 0;
+    }
+
+    .day-temp-col {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .day-temp {
+      font-size: 210px;
+      font-weight: 800;
+      line-height: 0.84;
+      letter-spacing: -10px;
+      color: #FFFFFF;
+    }
+
+    .day-desc {
+      font-size: 44px;
+      font-weight: 700;
+      color: #FFFFFF;
+      line-height: 1.1;
+    }
+
+    .day-feels {
+      font-size: 26px;
+      font-weight: 400;
+      color: #CCCCCC;
+    }
+
+    .day-icon-wrap {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      padding-right: 12px;
+    }
+
+    .day-metrics-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 16px;
+      width: 100%;
+    }
+
+    .day-metrics-grid .hero-metric {
+      padding: 20px 22px;
+      border-radius: 22px;
+      gap: 8px;
+    }
+
+    .day-metrics-grid .hm-label {
+      font-size: 16px;
+    }
+
+    .day-metrics-grid .hm-val {
+      font-size: 34px;
+    }
+
+    .day-chart-card {
+      padding: 20px 26px 14px 26px;
+    }
+
+    .day-chart-card .card-kicker {
+      font-size: 18px;
+    }
+  `;
+
+  const bodyHtml = `
+    <div class="canvas">
+      ${renderTabBar('weather')}
+
+      <section class="hero day-hero">
+        <div class="hero-top">
+          <div>
+            <div class="hero-date">${escapeHtml(formatHeaderDate(now))}</div>
+            <div class="hero-location">${escapeHtml(LOCATION_NAME)}</div>
+          </div>
+        </div>
+
+        <div class="day-center">
+          <div class="day-temp-col">
+            <div class="day-temp">${weather.temp}°</div>
+            <div class="day-desc">${escapeHtml(weather.description)}</div>
+            <div class="day-feels">Sensação térmica ${weather.feelsLike}°</div>
+          </div>
+          <div class="day-icon-wrap">
+            ${getWeatherSvg(weather.icon, { isDay: weather.isDay, size: 210, color: '#FFFFFF', bg: '#111111' })}
+          </div>
+        </div>
+
+        <div class="day-metrics-grid">
+          <div class="hero-metric">
+            <span class="hm-label">Máx / Mín</span>
+            <span class="hm-val">${weather.max}° / ${weather.min}°</span>
+          </div>
+          <div class="hero-metric">
+            <span class="hm-label">Umidade</span>
+            <span class="hm-val">${weather.humidity}%</span>
+          </div>
+          <div class="hero-metric">
+            <span class="hm-label">Chuva hoje</span>
+            <span class="hm-val">${weather.rainProb}%</span>
+          </div>
+          <div class="hero-metric">
+            <span class="hm-label">Vento</span>
+            <span class="hm-val">${weather.windSpeed} km/h</span>
+          </div>
+          <div class="hero-metric">
+            <span class="hm-label">Índice UV</span>
+            <span class="hm-val">Máx ${weather.uvMax}</span>
+          </div>
+          <div class="hero-metric">
+            <span class="hm-label">Sol</span>
+            <span class="hm-val">${escapeHtml(weather.sunrise)}·${escapeHtml(weather.sunset)}</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="bento-card day-chart-card">
+        <div class="card-header">
+          <span class="card-kicker">Hoje · Próximas 12 horas</span>
+          <div class="chart-legend">
+            <span class="legend-item"><span class="legend-line"></span>Temperatura</span>
+            <span class="legend-item"><span class="legend-bar"></span>Prob. chuva</span>
+          </div>
+        </div>
+        ${buildHourlyChartSvg(weather.hourly, 276)}
+      </section>
+
+      ${renderWeatherViewToggle('day')}
       ${renderFooterBar(nowParts.timeStr)}
     </div>
   `;
@@ -2303,6 +2535,12 @@ async function main() {
       page,
       buildWeatherOnlyHtml({ now, weather }),
       path.join(PUBLIC_DIR, 'weather.png')
+    );
+
+    await renderToGrayscalePng(
+      page,
+      buildWeatherDayHtml({ now, weather }),
+      path.join(PUBLIC_DIR, 'weather_day.png')
     );
 
     if (wallpaperDataUri) {
