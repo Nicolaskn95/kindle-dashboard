@@ -1,22 +1,29 @@
 #!/bin/sh
 # ==============================================================================
-# Controle do ar-condicionado para Kindle Paperwhite 4 (10ª geração)
-#   - Tela única: foto pessoal (photo.png) + dados e botões do ar
+# Dashboard E-Ink para Kindle Paperwhite 4 (10ª geração)
+#   - 3 abas no topo: [ Agenda ] | [ Clima Tempo ] | [ Ar-condicionado ]
+#   - Agenda e Clima: imagens geradas pelo GitHub Actions (GitHub Pages)
+#   - Ar: foto pessoal (photo.png) + dados e botões
 #   - Lê e comanda o ar pela API local do Home Assistant (dados em ha.conf)
 #   - Os valores são recortes PNG prontos (pasta ar/) colados sobre a foto
 #   - Rodapé: [ - LUZ ] | [ COR ] (inverte) | [ liga/apaga luz ] | [ LUZ + ]
 #   - Atualização OTA deste script via GitHub Pages
-# As posições abaixo precisam bater com SLOTS em generate.mjs.
+# Uso: dash.sh                                   abre a tela
+#      dash.sh cmd on|off|23|24|windfree        só envia o comando (menu do KUAL)
+# As posições abaixo precisam bater com SLOTS em generate-ar.mjs.
 # ==============================================================================
 
 # Aumente a cada publicação: o OTA nunca troca este script por um mais antigo
-DASH_VERSION=2
+DASH_VERSION=3
 AUTO_UPDATE=1
 PAGES_BASE_URL="https://nicolaskn95.github.io/kindle-dashboard"
 OTA_SECONDS=1800
 
 # Intervalo entre leituras do ar (o toque sempre lê na hora)
 STATUS_SECONDS=300
+
+# Intervalo entre downloads das imagens de agenda e clima
+IMAGES_SECONDS=1800
 
 # Brilho: 0 a 24
 DEFAULT_BRIGHTNESS=8
@@ -30,13 +37,14 @@ CURL_INSECURE=0
 WORK_DIR="/mnt/us/dashboard"
 SELF_SCRIPT="$WORK_DIR/dash.sh"
 TMP_SCRIPT="$WORK_DIR/dash.tmp.sh"
+TMP_IMG="$WORK_DIR/download.tmp.png"
 CONF_FILE="$WORK_DIR/ha.conf"
-IMG_BASE="$WORK_DIR/photo.png"
 SPRITES="$WORK_DIR/ar"
 LOG_FILE="$WORK_DIR/dash.log"
 BRIGHT_FILE="$WORK_DIR/brightness"
 LAST_ON_FILE="$WORK_DIR/brightness_last_on"
-INVERT_FILE="$WORK_DIR/invert"
+TAB_FILE="$WORK_DIR/mode"
+WEATHER_VIEW_FILE="$WORK_DIR/weather_view"
 PID_FILE="$WORK_DIR/dash.pid"
 TOUCH_PID_FILE="$WORK_DIR/touch.pid"
 
@@ -111,13 +119,30 @@ setup_fbink() {
   [ -x "$FBINK_BIN" ] || log "ERRO: FBInk não encontrado; os dados do ar não serão desenhados."
 }
 
-inverted() { [ "$(cat "$INVERT_FILE" 2>/dev/null)" = "1" ]; }
+get_tab() {
+  T="$(cat "$TAB_FILE" 2>/dev/null)"
+  case "$T" in agenda|weather) echo "$T" ;; *) echo ar ;; esac
+}
+
+# Arquivo de imagem da aba; no Clima, depende da visão escolhida
+tab_image() {
+  case "$1" in
+    agenda) echo dashboard.png ;;
+    weather)
+      if [ "$(cat "$WEATHER_VIEW_FILE" 2>/dev/null)" = "day" ]; then echo weather_day.png; else echo weather.png; fi
+      ;;
+    *) echo photo.png ;;
+  esac
+}
+
+# A inversão de cor é lembrada por aba
+inverted() { [ "$(cat "$WORK_DIR/invert_$(get_tab)" 2>/dev/null)" = "1" ]; }
 
 # sprite SLOT VALOR: cola ar/SLOT_VALOR.png (ou SLOT_na.png) sem atualizar a tela
 sprite() {
   case "$1" in
-    st)  POS="x=56,y=62" ;;
-    amb) POS="x=796,y=28" ;;
+    st)  POS="x=56,y=134" ;;
+    amb) POS="x=796,y=98" ;;
     tgt) POS="x=204,y=1018" ;;
     t23) POS="x=606,y=1018" ;;
     t24) POS="x=825,y=1018" ;;
@@ -138,6 +163,7 @@ sprite() {
 }
 
 show_filter() { # wash | confirm | ...
+  [ "$(get_tab)" = "ar" ] || return 0
   sprite fil "$1"
   "$FBINK_BIN" -q -s >/dev/null 2>&1
 }
@@ -171,25 +197,28 @@ draw_values() {
 }
 
 render_screen() { # redesenha tudo, com flash para limpar fantasmas
-  if [ ! -f "$IMG_BASE" ]; then
-    log "AVISO: $IMG_BASE não existe; rode deploy-kindle.sh no PC."
+  TAB="$(get_tab)"
+  IMG="$WORK_DIR/$(tab_image "$TAB")"
+  if [ ! -f "$IMG" ]; then
+    log "AVISO: $IMG não existe; rode deploy-kindle.sh no PC."
     return
   fi
   if [ ! -x "$FBINK_BIN" ]; then
     eips -c
-    eips -f -g "$IMG_BASE"
+    eips -f -g "$IMG"
     return
   fi
   if inverted; then
-    "$FBINK_BIN" -q -b -c -h -g "file=$IMG_BASE" >/dev/null 2>&1
+    "$FBINK_BIN" -q -b -c -h -g "file=$IMG" >/dev/null 2>&1
   else
-    "$FBINK_BIN" -q -b -c -g "file=$IMG_BASE" >/dev/null 2>&1
+    "$FBINK_BIN" -q -b -c -g "file=$IMG" >/dev/null 2>&1
   fi
-  draw_values
+  [ "$TAB" = "ar" ] && draw_values
   "$FBINK_BIN" -q -fs >/dev/null 2>&1
 }
 
-render_values() { # só os dados, sem flash
+render_values() { # só os dados do ar, sem flash
+  [ "$(get_tab)" = "ar" ] || return 0
   draw_values
   "$FBINK_BIN" -q -s >/dev/null 2>&1
 }
@@ -349,13 +378,89 @@ toggle_light() {
 }
 
 toggle_invert() {
-  if inverted; then echo 0 > "$INVERT_FILE"; else echo 1 > "$INVERT_FILE"; fi
+  if inverted; then V=0; else V=1; fi
+  echo "$V" > "$WORK_DIR/invert_$(get_tab)"
+  render_screen
+}
+
+fetch_page_file() { # arquivo destino
+  INSECURE=""
+  [ "$CURL_INSECURE" = "1" ] && INSECURE="-k"
+  curl $INSECURE -fsSL -H "Cache-Control: no-cache" --connect-timeout 15 --max-time 45 \
+    -o "$2" "$PAGES_BASE_URL/$1?t=$(date +%s)" 2>>"$LOG_FILE"
+}
+
+# --- Abas -------------------------------------------------------------------------
+
+is_valid_png() {
+  FILE="$1"
+  [ -s "$FILE" ] || return 1
+  MAGIC="$(dd if="$FILE" bs=1 skip=1 count=3 2>/dev/null)"
+  [ "$MAGIC" = "PNG" ]
+}
+
+# Baixa agenda e clima do GitHub Pages; redesenha se a imagem na tela mudou
+download_images() {
+  SHOWN="$(tab_image "$(get_tab)")"
+  REDRAW=0
+  for F in dashboard.png weather.png weather_day.png; do
+    if ! fetch_page_file "$F" "$TMP_IMG" || ! is_valid_png "$TMP_IMG"; then
+      log "AVISO: não foi possível baixar $F; mantendo a última versão."
+      rm -f "$TMP_IMG"
+      return 1
+    fi
+    if cmp -s "$TMP_IMG" "$WORK_DIR/$F"; then
+      rm -f "$TMP_IMG"
+    else
+      mv -f "$TMP_IMG" "$WORK_DIR/$F"
+      [ "$F" = "$SHOWN" ] && REDRAW=1
+    fi
+  done
+  [ "$REDRAW" = "1" ] && render_screen
+  return 0
+}
+
+switch_tab() {
+  [ "$1" = "$(get_tab)" ] && return 0
+  if [ ! -f "$WORK_DIR/$(tab_image "$1")" ]; then
+    log "AVISO: a imagem da aba $1 ainda não foi baixada."
+    return 0
+  fi
+  log "Aba: $1"
+  echo "$1" > "$TAB_FILE"
+  render_screen
+  [ "$1" = "ar" ] && refresh_if_changed
+}
+
+switch_weather_view() {
+  echo "$1" > "$WEATHER_VIEW_FILE"
   render_screen
 }
 
 # --- Toque ------------------------------------------------------------------------
 
 handle_touch() { # X Y
+  if [ "$2" -le 85 ]; then
+    if [ "$1" -lt 357 ]; then
+      switch_tab agenda
+    elif [ "$1" -le 715 ]; then
+      switch_tab weather
+    else
+      switch_tab ar
+    fi
+    return
+  fi
+  if [ "$2" -lt 1365 ]; then
+    case "$(get_tab)" in
+      agenda) return ;;
+      weather)
+        if [ "$2" -ge 1260 ]; then
+          if [ "$1" -lt 536 ]; then switch_weather_view overview; else switch_weather_view day; fi
+        fi
+        return
+        ;;
+    esac
+  fi
   if [ "$2" -ge 1365 ]; then
     if [ "$1" -lt 246 ]; then
       apply_brightness $(($(get_saved_brightness) - BRIGHTNESS_STEP))
@@ -388,7 +493,7 @@ handle_touch() { # X Y
     else
       handle_ac 24
     fi
-  elif [ "$2" -le 160 ]; then
+  elif [ "$2" -le 215 ]; then
     handle_ac refresh
   fi
 }
@@ -522,11 +627,8 @@ wifi_ready() {
 
 self_update() {
   [ "$AUTO_UPDATE" = "1" ] || return 0
-  INSECURE=""
-  [ "$CURL_INSECURE" = "1" ] && INSECURE="-k"
   rm -f "$TMP_SCRIPT"
-  curl $INSECURE -fsSL -H "Cache-Control: no-cache" --connect-timeout 15 --max-time 45 \
-    -o "$TMP_SCRIPT" "$PAGES_BASE_URL/dash.sh?t=$(date +%s)" 2>/dev/null || return 0
+  fetch_page_file dash.sh "$TMP_SCRIPT" || return 0
 
   REMOTE="$(sed -n 's/^DASH_VERSION=\([0-9][0-9]*\)$/\1/p' "$TMP_SCRIPT" | head -n 1)"
   if [ "${REMOTE:-0}" -le "$DASH_VERSION" ] || ! sh -n "$TMP_SCRIPT" 2>/dev/null; then
@@ -543,18 +645,47 @@ self_update() {
 
 # --- Execução principal -----------------------------------------------------------------
 
+load_conf() {
+  if [ -r "$CONF_FILE" ]; then
+    . "$CONF_FILE"
+  else
+    log "ERRO: $CONF_FILE não existe; rode deploy-kindle.sh no PC."
+    return 1
+  fi
+}
+
+# Comando avulso: não abre a tela nem encerra a interface do Kindle
+say() { eips 1 1 "$(printf '%-48s' "$1")" >/dev/null 2>&1; }
+quick_command() {
+  STATE_FILE="$STATE_FILE-cmd"
+  load_conf || { say "Ar: falta configurar (deploy-kindle.sh)"; return 1; }
+  say "Ar: enviando..."
+  wifi_ready || { say "Ar: sem Wi-Fi"; return 1; }
+  fetch_state || { say "Ar: sem conexao com o PC"; return 1; }
+  ac_command "$1" || { say "Ar: o comando falhou"; return 1; }
+  sleep 2
+  fetch_state
+  parse_state
+  case "$MODE$PRESET" in
+    off*)  say "Ar: desligado" ;;
+    *nano*) say "Ar: ligado, alvo $TGT C, WindFree" ;;
+    *)     say "Ar: ligado, alvo $TGT C" ;;
+  esac
+}
+if [ "$1" = "cmd" ]; then
+  log "Comando avulso: $2"
+  quick_command "$2"
+  exit $?
+fi
+
 kill_dash_pid "$TOUCH_PID_FILE"
 kill_dash_pid "$PID_FILE"
 printf '%s\n' "$$" > "$PID_FILE"
 unlock
 rm -f "$STATE_FILE"
 
-log "=== Iniciando controle do ar (versão $DASH_VERSION) ==="
-if [ -r "$CONF_FILE" ]; then
-  . "$CONF_FILE"
-else
-  log "ERRO: $CONF_FILE não existe; rode deploy-kindle.sh no PC."
-fi
+log "=== Iniciando dashboard (versão $DASH_VERSION) ==="
+load_conf
 disable_ui_and_light
 setup_fbink
 wifi_ready
@@ -563,6 +694,7 @@ render_screen
 start_touch_listener
 
 LAST_OTA=0
+LAST_IMAGES=0
 while true; do
   trim_log
   NOW="$(date +%s)"
@@ -574,12 +706,20 @@ while true; do
     fi
   fi
 
+  if [ $((NOW - LAST_IMAGES)) -ge "$IMAGES_SECONDS" ]; then
+    LAST_IMAGES="$NOW"
+    if lock 60; then
+      wifi_ready && download_images
+      unlock
+    fi
+  fi
+
   # Em segundo plano + wait, para o sinal de parada ser atendido na hora
   sleep "$STATUS_SECONDS" &
   wait $!
 
   kill -0 "$TOUCH_PID" 2>/dev/null || start_touch_listener
-  if lock 60; then
+  if [ "$(get_tab)" = "ar" ] && lock 60; then
     refresh_if_changed
     unlock
   fi

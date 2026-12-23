@@ -1,19 +1,21 @@
 {
   "name": "kindle-eink-dashboard",
   "version": "1.0.0",
-  "description": "Dashboard E-Ink de clima (Open-Meteo) e Google Agenda (.ics) para Kindle Paperwhite 4",
+  "description": "Dashboard E-Ink para Kindle Paperwhite 4: Google Agenda, clima e controle do ar-condicionado",
   "private": true,
   "type": "module",
   "engines": {
     "node": ">=20"
   },
   "scripts": {
-    "generate": "node generate.mjs",
-    "start": "node generate.mjs"
+    "generate": "node generate.mjs && node generate-ar.mjs",
+    "start": "node generate.mjs && node generate-ar.mjs"
   },
   "dependencies": {
     "dotenv": "^16.4.7",
+    "node-ical": "^0.27.7",
     "playwright": "^1.50.0",
+    "rrule": "^2.8.1",
     "sharp": "^0.33.5"
   }
 }

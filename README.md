@@ -1,29 +1,35 @@
-# Kindle Paperwhite 4: controle do ar-condicionado
+# Kindle Paperwhite 4: Dashboard E-Ink
 
-Tela única para um **Kindle Paperwhite 4** com jailbreak: sua foto ao fundo, com os dados e botões
-de um **Samsung WindFree**. Tudo na rede local, via Home Assistant + [LocalThings](https://github.com/mbillow/localthings).
+Dashboard para um **Kindle Paperwhite 4** com jailbreak, em três abas:
 
-```
-Kindle (dash.sh) --Wi-Fi--> Home Assistant no PC :8123 --Wi-Fi--> ar-condicionado
-```
+| Aba | Conteúdo | Origem |
+|---|---|---|
+| **Agenda** | Google Agenda (`.ics`) | GitHub Actions + Pages, a cada 30 min |
+| **Clima Tempo** | Open-Meteo, visão geral e dia | GitHub Actions + Pages, a cada 30 min |
+| **Ar-condicionado** | Sua foto com dados e botões do Samsung WindFree | Rede local, via Home Assistant + [LocalThings](https://github.com/mbillow/localthings) |
 
-## O que a tela mostra e faz
-- Temperatura do quarto, alvo, umidade, consumo, modo e estado do filtro (lidos a cada 5 min e a cada toque).
+> As imagens de Agenda e Clima ficam em um endereço **público** do GitHub Pages.
+> A foto e o token do Home Assistant ficam só no PC e no Kindle.
+
+## Aba do ar
+- Temperatura do quarto, alvo, umidade, consumo, modo e filtro (lidos a cada 5 min e a cada toque).
 - Ligar, desligar, −/+, 23°, 24° e WindFree (toque de novo para sair; se o ar estiver desligado, ele liga).
 - **Já lavei**: aparece com o filtro sujo; depois de lavar, zera o alerta (dois toques).
-- Tocar no cartão do topo ou no alvo relê o estado. Rodapé: luz e inversão de cores.
+- Precisa do PC ligado com o Home Assistant. As outras abas não.
 
 ## Arquivos
-- `generate.mjs`: gera no PC o fundo (`public/photo.png`) e um recorte por valor (`public/ar/`).
-- `kindle/dash.sh`: roda no Kindle, desenha com FBInk e fala com o Home Assistant.
+- `generate.mjs`: Agenda e Clima (roda no GitHub Actions; secret `GCAL_ICS_URL`).
+- `generate-ar.mjs`: fundo da aba do ar (`public/photo.png`) e um recorte por valor (`public/ar/`), só no PC.
+- `kindle/dash.sh`: roda no Kindle. Ao mudá-lo, aumente `DASH_VERSION`: o OTA só aplica versões maiores.
+- `kindle/kual-extension/`: menu do KUAL (abre a tela ou só envia um comando ao ar).
+- `kindle/library/`: atalho "Ar do Quarto" na biblioteca (requer o Universal Hotfix).
 - `deploy-kindle.sh`: gera e envia tudo ao Kindle via SSH.
-- `homeassistant/`: `docker-compose.yml` e `test-ac.sh` (testes via linha de comando).
-- `.github/workflows/update.yml`: publica só o `dash.sh` para o OTA.
+- `homeassistant/`: `docker-compose.yml` e `test-ac.sh`.
 
 ## Uso
 ```bash
+cp .env.example .env   # GCAL_ICS_URL e localização
 npm install && npx playwright install chromium
 cd homeassistant && docker compose up -d   # token e URL em homeassistant/.env (HA_URL, HA_TOKEN)
 cd .. && ./deploy-kindle.sh 192.168.15.19  # com o SSH do KOReader ligado
 ```
-Ao mudar o `kindle/dash.sh`, aumente `DASH_VERSION`: o OTA só aplica versões maiores.

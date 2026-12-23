@@ -5,14 +5,44 @@
       "priority": 1,
       "items": [
         {
-          "name": "Iniciar Dashboard",
+          "name": "Abrir tela do ar",
           "priority": 1,
           "action": "/bin/sh /mnt/us/dashboard/go.sh",
           "exitmenu": true
         },
         {
-          "name": "Testar RTC (15s)",
+          "name": "Ar: Ligar",
           "priority": 2,
+          "action": "/bin/sh /mnt/us/dashboard/dash.sh cmd on",
+          "exitmenu": false
+        },
+        {
+          "name": "Ar: Desligar",
+          "priority": 3,
+          "action": "/bin/sh /mnt/us/dashboard/dash.sh cmd off",
+          "exitmenu": false
+        },
+        {
+          "name": "Ar: 23°C",
+          "priority": 4,
+          "action": "/bin/sh /mnt/us/dashboard/dash.sh cmd 23",
+          "exitmenu": false
+        },
+        {
+          "name": "Ar: 24°C",
+          "priority": 5,
+          "action": "/bin/sh /mnt/us/dashboard/dash.sh cmd 24",
+          "exitmenu": false
+        },
+        {
+          "name": "Ar: WindFree (liga/sai)",
+          "priority": 6,
+          "action": "/bin/sh /mnt/us/dashboard/dash.sh cmd windfree",
+          "exitmenu": false
+        },
+        {
+          "name": "Testar RTC (15s)",
+          "priority": 7,
           "action": "/bin/sh /mnt/us/dashboard/test-rtc.sh /dev/rtc1",
           "exitmenu": false
         }

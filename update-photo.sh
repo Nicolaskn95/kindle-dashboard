@@ -9,7 +9,7 @@ PORT="${2:-2222}"
 DIR="$(cd "$(dirname "$0")" && pwd)"
 
 echo "1/2 Gerando photo.png localmente (sua foto nunca sai do PC/Kindle)..."
-node "$DIR/generate.mjs"
+node "$DIR/generate-ar.mjs"
 
 if [ ! -f "$DIR/public/photo.png" ]; then
   echo "ERRO: Salve sua foto em $DIR/assets/wallpaper.jpg (ou .png/.webp) primeiro."
