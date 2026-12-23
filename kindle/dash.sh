@@ -14,7 +14,7 @@
 # ==============================================================================
 
 # Aumente a cada publicação: o OTA nunca troca este script por um mais antigo
-DASH_VERSION=5
+DASH_VERSION=6
 AUTO_UPDATE=1
 PAGES_BASE_URL="https://nicolaskn95.github.io/kindle-dashboard"
 OTA_SECONDS=1800
@@ -53,9 +53,11 @@ FBINK_SRC="/mnt/us/libkh/bin/fbink"
 FBINK_BIN="/var/tmp/dash-fbink"
 STATE_FILE="/var/tmp/dash-ac-state"
 LOCK_DIR="/var/tmp/dash-lock"
+SEQ_FILE="/var/tmp/dash-seq"
 
 TOUCH_PID=""
 FILTER_ASKED=0
+LAST_CMD=0
 
 mkdir -p "$WORK_DIR"
 
@@ -194,25 +196,32 @@ show_status() { # mensagem rápida no cartão do topo
 
 flag() { if [ "$1" = "$2" ]; then echo 1; else echo 0; fi; }
 
+# draw_values [slots]: desenha os dados; sem argumentos, todos
 draw_values() {
+  SLOTS=" ${*:-st amb tgt hum pow fil on off wf t23 t24} "
   parse_state
   ON=1
-  case "$MODE" in
-    cool|dry|fan_only|auto|unavailable|offline) sprite st "$MODE" ;;
-    off) sprite st off ;;
-    *)   sprite st on ;;
-  esac
   case "$MODE" in off|unavailable|offline) ON=0 ;; esac
-  sprite amb "$AMB"
-  sprite tgt "$TGT"
-  sprite hum "$HUM"
-  if [ "$POW" -ge 0 ] 2>/dev/null; then sprite pow $(((POW + 5) / 10)); else sprite pow na; fi
-  sprite fil "$FIL"
-  sprite on "$ON"
-  sprite off "$(flag "$MODE" off)"
-  case "$ON$PRESET" in 1nano|1nanosleep) sprite wf 1 ;; *) sprite wf 0 ;; esac
-  sprite t23 "$(flag "$ON$TGT" 123)"
-  sprite t24 "$(flag "$ON$TGT" 124)"
+  for SLOT in $SLOTS; do
+    case "$SLOT" in
+      st)
+        case "$MODE" in
+          cool|dry|fan_only|auto|off|unavailable|offline) sprite st "$MODE" ;;
+          *) sprite st on ;;
+        esac
+        ;;
+      amb) sprite amb "$AMB" ;;
+      tgt) sprite tgt "$TGT" ;;
+      hum) sprite hum "$HUM" ;;
+      pow) if [ "$POW" -ge 0 ] 2>/dev/null; then sprite pow $(((POW + 5) / 10)); else sprite pow na; fi ;;
+      fil) sprite fil "$FIL" ;;
+      on)  sprite on "$ON" ;;
+      off) sprite off "$(flag "$MODE" off)" ;;
+      wf)  case "$ON$PRESET" in 1nano|1nanosleep) sprite wf 1 ;; *) sprite wf 0 ;; esac ;;
+      t23) sprite t23 "$(flag "$ON$TGT" 123)" ;;
+      t24) sprite t24 "$(flag "$ON$TGT" 124)" ;;
+    esac
+  done
 }
 
 render_screen() { # redesenha tudo, com flash para limpar fantasmas
@@ -236,9 +245,9 @@ render_screen() { # redesenha tudo, com flash para limpar fantasmas
   "$FBINK_BIN" -q -fs >/dev/null 2>&1
 }
 
-render_values() { # só os dados do ar, sem flash
+render_values() { # [slots]: só os dados do ar, sem flash
   [ "$(get_tab)" = "ar" ] || return 0
-  draw_values
+  draw_values "$@"
   "$FBINK_BIN" -q -s >/dev/null 2>&1
 }
 
@@ -286,8 +295,7 @@ climate() { # serviço [campos JSON extras]
 }
 set_temp() { climate set_temperature "\"temperature\":$1"; }
 
-ac_command() {
-  parse_state
+ac_command() { # usa as variáveis de parse_state
   case "$1" in
     on)  climate turn_on ;;
     off) climate turn_off ;;
@@ -315,31 +323,76 @@ ac_command() {
   esac
 }
 
+# Altera as variáveis para o estado que o comando deve produzir e escolhe o que redesenhar
+predict() {
+  CHANGED="st on off wf t23 t24"
+  case "$1" in
+    on)  [ "$MODE" = "off" ] && { MODE=on; PRESET=none; } ;;
+    off) MODE=off ;;
+    23|24) TGT="$1"; CHANGED="tgt t23 t24" ;;
+    up)   [ "$TGT" -ge 16 ] && [ "$TGT" -lt 30 ] && TGT=$((TGT + 1)); CHANGED="tgt t23 t24" ;;
+    down) [ "$TGT" -gt 16 ] && TGT=$((TGT - 1)); CHANGED="tgt t23 t24" ;;
+    filter) FIL=normal; CHANGED="fil" ;;
+    windfree)
+      case "$MODE$PRESET" in
+        off*) MODE=on; PRESET=nano ;;
+        *nano|*nanosleep) PRESET=none; CHANGED="wf" ;;
+        *) PRESET=nano; CHANGED="wf" ;;
+      esac
+      ;;
+  esac
+}
+
+# Confere o estado real depois, sem travar o toque. Um comando mais novo cancela esta conferência.
+verify_later() {
+  (
+    sleep 5
+    [ -f "$PID_FILE" ] || exit 0 # já saiu para a biblioteca
+    [ "$(cat "$SEQ_FILE" 2>/dev/null)" = "$1" ] || exit 0
+    lock 60 || exit 0
+    [ "$(cat "$SEQ_FILE" 2>/dev/null)" = "$1" ] && refresh_if_changed
+    unlock
+  ) &
+}
+
 handle_ac() {
   log "Toque: $1"
-  show_status sending
-  wifi_ready
   if [ "$1" = "refresh" ]; then
+    show_status sending
+    wifi_ready
     fetch_state
     render_screen
     return
   fi
-  # Parte do estado real: o ar pode ter mudado pelo controle remoto
-  if ! fetch_state; then
-    render_values
-    return
+
+  # Parte do estado real, que pode ter mudado pelo controle remoto. Logo após outro comando,
+  # vale o estado previsto, porque o ar pode ainda não ter confirmado.
+  NOW="$(date +%s)"
+  if [ $((NOW - LAST_CMD)) -gt 8 ]; then
+    wifi_connected || { show_status sending; wifi_ready; }
+    fetch_state || { render_values; return; }
   fi
+  BEFORE="$(cat "$STATE_FILE")"
+
+  parse_state
+  predict "$1"
+  printf '%s\n' "$MODE|$AMB|$TGT|$PRESET|$HUM|$POW|$FIL" > "$STATE_FILE"
+  render_values $CHANGED
+
+  PREDICTED="$(cat "$STATE_FILE")"
+  printf '%s\n' "$BEFORE" > "$STATE_FILE"
+  parse_state
+  printf '%s\n' "$PREDICTED" > "$STATE_FILE"
   if ac_command "$1"; then
-    sleep 2
-    fetch_state
-    render_values
-    # O ar às vezes demora a confirmar
-    sleep 3
-    refresh_if_changed
+    LAST_CMD="$(date +%s)"
+    SEQ=$((${SEQ:-0} + 1))
+    echo "$SEQ" > "$SEQ_FILE"
+    verify_later "$SEQ"
   else
     log "AVISO: comando $1 falhou."
+    LAST_CMD=0
     show_status error
-    sleep 3
+    sleep 2
     fetch_state
     render_values
   fi
@@ -362,6 +415,7 @@ handle_filter() {
   show_filter confirm
   (
     sleep 11
+    [ -f "$PID_FILE" ] || exit 0
     lock 60 || exit 0
     parse_state
     show_filter "$FIL"
@@ -580,6 +634,8 @@ start_touch_listener() {
     LAST_X=-1
     LAST_Y=-1
     LAST_ACT=0
+    TRACK=0 # 1 = o driver informa início de contato (ABS_MT_TRACKING_ID)
+    ARMED=0
     while true; do
       RAW="$(read_event_words)" || { sleep 2; continue; }
       set -- $RAW
@@ -591,23 +647,32 @@ start_touch_listener() {
 
       if [ "$TYPE" = "3" ] && [ "$VAL_HI" = "0" ]; then
         case "$CODE" in
+          57) TRACK=1; ARMED=1 ;;
           53|0) LAST_X="$VAL" ;;
           54|1) LAST_Y="$VAL" ;;
         esac
       elif [ "$TYPE" = "0" ] && [ "$CODE" = "0" ]; then
-        if [ "$LAST_X" -ge 0 ] && [ "$LAST_Y" -ge 0 ]; then
+        [ "$LAST_X" -ge 0 ] && [ "$LAST_Y" -ge 0 ] || continue
+        if [ "$TRACK" = "1" ]; then
+          # Coordenadas repetidas não são reenviadas pelo driver: mantém as últimas
+          [ "$ARMED" = "1" ] || continue
+          ARMED=0
+        else
           NOW="$(date +%s 2>/dev/null || echo 0)"
           DIFF=$((NOW - LAST_ACT))
-          if [ "$DIFF" -ge 1 ] || [ "$DIFF" -lt 0 ]; then
-            LAST_ACT="$NOW"
-            lock 60 || true
-            handle_touch "$LAST_X" "$LAST_Y"
-            sync
-            unlock
-          fi
+          TX="$LAST_X"
+          TY="$LAST_Y"
           LAST_X=-1
           LAST_Y=-1
+          [ "$DIFF" -ge 1 ] || [ "$DIFF" -lt 0 ] || continue
+          LAST_ACT="$NOW"
+          set -- "$TX" "$TY"
         fi
+        [ "$TRACK" = "1" ] && set -- "$LAST_X" "$LAST_Y"
+        lock 60 || true
+        handle_touch "$1" "$2"
+        unlock
+        sync
       fi
     done
   ) &
@@ -688,6 +753,7 @@ quick_command() {
   say "Ar: enviando..."
   wifi_ready || { say "Ar: sem Wi-Fi"; return 1; }
   fetch_state || { say "Ar: sem conexao com o PC"; return 1; }
+  parse_state
   ac_command "$1" || { say "Ar: o comando falhou"; return 1; }
   sleep 2
   fetch_state
