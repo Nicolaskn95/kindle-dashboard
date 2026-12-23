@@ -24,7 +24,7 @@ No rodapé de todas as abas: luz, inversão de cores e **Sair**, que volta à bi
 - `generate-ar.mjs`: fundo da aba do ar (`public/photo.png`) e um recorte por valor (`public/ar/`), só no PC.
 - `kindle/dash.sh`: roda no Kindle. Ao mudá-lo, aumente `DASH_VERSION`: o OTA só aplica versões maiores.
 - `kindle/kual-extension/`: menu do KUAL (abre a tela ou só envia um comando ao ar).
-- `kindle/library/`: atalho "Ar do Quarto" na biblioteca (requer o Universal Hotfix).
+- `kindle/go.sh`: abre o dashboard; copiado para `documents/`, vira um atalho na biblioteca (requer o Universal Hotfix).
 - `deploy-kindle.sh`: gera e envia tudo ao Kindle via SSH.
 - `homeassistant/`: `docker-compose.yml` e `test-ac.sh`.
 

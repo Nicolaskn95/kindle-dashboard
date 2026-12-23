@@ -14,7 +14,7 @@
 # ==============================================================================
 
 # Aumente a cada publicação: o OTA nunca troca este script por um mais antigo
-DASH_VERSION=4
+DASH_VERSION=5
 AUTO_UPDATE=1
 PAGES_BASE_URL="https://nicolaskn95.github.io/kindle-dashboard"
 OTA_SECONDS=1800
@@ -102,6 +102,7 @@ exit_to_library() {
   log "Saindo para a biblioteca..."
   unlock
   rm -f "$PID_FILE" "$TOUCH_PID_FILE"
+  sync
   lipc-set-prop com.lab126.powerd preventScreenSaver 0 2>/dev/null || true
   if ! start lab126_gui >/dev/null 2>&1 && ! initctl start lab126_gui >/dev/null 2>&1 &&
     ! start framework >/dev/null 2>&1 && ! /etc/init.d/framework start >/dev/null 2>&1; then
@@ -434,6 +435,7 @@ download_images() {
       [ "$F" = "$SHOWN" ] && REDRAW=1
     fi
   done
+  sync # sem isto, desligar pelo botão deixa os arquivos com 0 bytes
   [ "$REDRAW" = "1" ] && render_screen
   return 0
 }
@@ -600,6 +602,7 @@ start_touch_listener() {
             LAST_ACT="$NOW"
             lock 60 || true
             handle_touch "$LAST_X" "$LAST_Y"
+            sync
             unlock
           fi
           LAST_X=-1
