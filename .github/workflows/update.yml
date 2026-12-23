@@ -1,15 +1,12 @@
-name: Update Kindle E-Ink Dashboard
+name: Publish Kindle OTA script
 
+# Publica só o dash.sh, que o Kindle baixa sozinho (OTA) quando DASH_VERSION aumenta.
+# A foto, os recortes e o token do Home Assistant nunca saem do PC/Kindle.
 on:
-  schedule:
-    # A cada 30 min em minutos fora de pico (:11 e :41) para evitar fila/descarte do cron :00/:30 no GitHub Actions
-    - cron: '11,41 * * * *'
   workflow_dispatch:
   push:
     branches: [main]
     paths:
-      - 'generate.mjs'
-      - 'package.json'
       - 'kindle/dash.sh'
       - '.github/workflows/update.yml'
 
@@ -21,42 +18,23 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build-and-deploy:
+  publish:
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: 'npm'
-
-      - name: Install npm dependencies
-        run: npm ci
-
-      - name: Install Playwright Chromium
-        run: npx playwright install --with-deps chromium
-
-      - name: Generate E-Ink dashboard PNGs
-        env:
-          GCAL_ICS_URL: ${{ secrets.GCAL_ICS_URL }}
-          LAT: '-23.5015'
-          LON: '-47.4526'
-          LOCATION_NAME: 'Sorocaba, SP'
-          TZ: 'America/Sao_Paulo'
+      - name: Prepare files
         run: |
-          node generate.mjs
-          cp kindle/dash.sh public/dash.sh
+          sh -n kindle/dash.sh
+          mkdir -p dist
+          cp kindle/dash.sh dist/
 
-      - name: Deploy public/ to gh-pages
+      - name: Deploy to gh-pages
         uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           publish_branch: gh-pages
-          publish_dir: ./public
+          publish_dir: ./dist
           force_orphan: true
           enable_jekyll: false
-          commit_message: 'chore: update dashboard.png'
+          commit_message: 'chore: publish dash.sh'

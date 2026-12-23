@@ -1,24 +1,29 @@
-# Kindle Paperwhite 4 — Dashboard E-Ink (Clima + Google Agenda)
+# Kindle Paperwhite 4: controle do ar-condicionado
 
-Projeto para transformar um **Kindle Paperwhite 4 (10ª geração)** com jailbreak em um dashboard E-Ink atualizado automaticamente a cada 30 minutos via **GitHub Actions + GitHub Pages**.
+Tela única para um **Kindle Paperwhite 4** com jailbreak: sua foto ao fundo, com os dados e botões
+de um **Samsung WindFree**. Tudo na rede local, via Home Assistant + [LocalThings](https://github.com/mbillow/localthings).
 
-## Recursos
-- **Clima (Open-Meteo):** temperatura atual, sensação térmica, máxima/mínima, umidade, probabilidade de chuva e previsão para os próximos 3 dias (padrão: Sorocaba, SP).
-- **Google Agenda (`.ics`):** leitura de calendário privado via variável de ambiente `GCAL_ICS_URL`, com suporte a eventos recorrentes (`RRULE`), exceções (`EXDATE`), reagendamentos (`RECURRENCE-ID`) e eventos de dia inteiro.
-- **Formato exato para `eips`:** PNG `1072×1448`, 8-bit em escala de cinza (`b-w`), sem canal alpha.
-
-## Estrutura
-- `generate.mjs` — busca dados, renderiza HTML/CSS de alto contraste via Playwright e converte com Sharp para `public/dashboard.png`.
-- `.github/workflows/update.yml` — executa a cada 30 minutos (`*/30 * * * *`) ou manualmente e publica `public/` na branch `gh-pages`.
-- `kindle/dash.sh` — script principal para rodar no Kindle (`/mnt/us/dashboard/dash.sh`).
-- `kindle/test-rtc.sh` — teste seguro de 15 segundos para validar `/dev/rtc1` vs `/dev/rtc0`.
-
-## Uso local
-```bash
-cp .env.example .env
-# Edite .env com sua URL secreta .ics do Google Calendar
-npm install
-npx playwright install chromium
-node generate.mjs
 ```
-A imagem será salva em `public/dashboard.png`.
+Kindle (dash.sh) --Wi-Fi--> Home Assistant no PC :8123 --Wi-Fi--> ar-condicionado
+```
+
+## O que a tela mostra e faz
+- Temperatura do quarto, alvo, umidade, consumo, modo e estado do filtro (lidos a cada 5 min e a cada toque).
+- Ligar, desligar, −/+, 23°, 24° e WindFree (toque de novo para sair; se o ar estiver desligado, ele liga).
+- **Já lavei**: aparece com o filtro sujo; depois de lavar, zera o alerta (dois toques).
+- Tocar no cartão do topo ou no alvo relê o estado. Rodapé: luz e inversão de cores.
+
+## Arquivos
+- `generate.mjs`: gera no PC o fundo (`public/photo.png`) e um recorte por valor (`public/ar/`).
+- `kindle/dash.sh`: roda no Kindle, desenha com FBInk e fala com o Home Assistant.
+- `deploy-kindle.sh`: gera e envia tudo ao Kindle via SSH.
+- `homeassistant/`: `docker-compose.yml` e `test-ac.sh` (testes via linha de comando).
+- `.github/workflows/update.yml`: publica só o `dash.sh` para o OTA.
+
+## Uso
+```bash
+npm install && npx playwright install chromium
+cd homeassistant && docker compose up -d   # token e URL em homeassistant/.env (HA_URL, HA_TOKEN)
+cd .. && ./deploy-kindle.sh 192.168.15.19  # com o SSH do KOReader ligado
+```
+Ao mudar o `kindle/dash.sh`, aumente `DASH_VERSION`: o OTA só aplica versões maiores.

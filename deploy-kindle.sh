@@ -1,32 +1,34 @@
 #!/bin/bash
-# Envia dash.sh, go.sh e (se existir) public/photo.png local para o Kindle via SSH.
+# Gera a tela e envia tudo para o Kindle via SSH (KOReader): dash.sh, foto, recortes e ha.conf.
 # Uso: bash ~/kindle-dashboard/deploy-kindle.sh [IP_DO_KINDLE] [PORTA]
 
-set -e
+set -euo pipefail
 IP="${1:-192.168.15.19}"
 PORT="${2:-2222}"
 DIR="$(cd "$(dirname "$0")" && pwd)"
+AC_ID="quarto_samsung_airconditioner_tp1x_da_ac_rac_01001_0000"
 
-echo "1/4 Validando sintaxe do dash.sh localmente..."
+echo "1/3 Gerando a tela..."
 sh -n "$DIR/kindle/dash.sh"
+(cd "$DIR" && node generate.mjs)
 
-echo "2/4 Enviando dash.sh e go.sh para $IP:$PORT (se pedir senha, apenas aperte Enter)..."
-ssh -p "$PORT" -o PubkeyAuthentication=no "root@${IP}" \
-  "mkdir -p /mnt/us/dashboard && cat > /mnt/us/dashboard/dash.sh" < "$DIR/kindle/dash.sh"
+echo "2/3 Conferindo o acesso ao Home Assistant..."
+. "$DIR/homeassistant/.env"
+printf 'Authorization: Bearer %s\n' "$HA_TOKEN" |
+  curl -fsS -o /dev/null --max-time 10 -H @- "$HA_URL/api/states/climate.$AC_ID" || {
+  echo "ERRO: confira o token em homeassistant/.env e se o container está rodando."
+  exit 1
+}
 
-ssh -p "$PORT" -o PubkeyAuthentication=no "root@${IP}" \
-  "cat > /mnt/us/dashboard/go.sh" < "$DIR/kindle/go.sh"
+TMP="$(mktemp -d)" # só o seu usuário lê; contém o token
+trap 'rm -rf "$TMP"' EXIT
+cp "$DIR/kindle/dash.sh" "$DIR/kindle/go.sh" "$DIR/public/photo.png" "$TMP/"
+cp -r "$DIR/public/ar" "$TMP/"
+printf 'HA_URL="%s"\nHA_TOKEN="%s"\nAC_ID="%s"\n' "$HA_URL" "$HA_TOKEN" "$AC_ID" > "$TMP/ha.conf"
 
-if [ -f "$DIR/public/photo.png" ]; then
-  echo "3/4 Enviando sua foto privada (public/photo.png) direto para o Kindle..."
-  ssh -p "$PORT" -o PubkeyAuthentication=no "root@${IP}" \
-    "cat > /mnt/us/dashboard/photo.png" < "$DIR/public/photo.png"
-else
-  echo "3/4 Sem public/photo.png local (salve uma foto em assets/wallpaper.jpg e rode node generate.mjs)."
-fi
+echo "3/3 Enviando para $IP:$PORT e iniciando (se pedir senha, apenas aperte Enter)..."
+# Apaga também as telas antigas de agenda e clima
+tar -C "$TMP" -cf - . | ssh -p "$PORT" -o PubkeyAuthentication=no -o ConnectTimeout=8 "root@${IP}" \
+  "mkdir -p /mnt/us/dashboard && cd /mnt/us/dashboard && tar -xf - && rm -f dashboard.png weather.png weather_day.png && sync && sh go.sh"
 
-echo "4/4 Iniciando o dashboard no Kindle..."
-ssh -p "$PORT" -o PubkeyAuthentication=no "root@${IP}" \
-  "sync && sh /mnt/us/dashboard/go.sh"
-
-echo "Pronto! Em ~15s o dashboard aparece na tela."
+echo "Pronto! Em ~15s a tela aparece no Kindle."

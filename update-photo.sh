@@ -1,5 +1,5 @@
 #!/bin/bash
-# Regera sua aba "Foto" (public/photo.png) localmente no PC (SEM subir para o GitHub)
+# Regera o fundo da tela (public/photo.png) localmente no PC (SEM subir para o GitHub)
 # e copia direto para o Kindle via USB (se montado) ou via SSH no Wi-Fi.
 # Uso: bash ~/kindle-dashboard/update-photo.sh [IP_DO_KINDLE] [PORTA]
 
@@ -25,5 +25,5 @@ else
   echo "2/2 Enviando photo.png via SSH para $IP:$PORT (se pedir senha, aperte Enter)..."
   ssh -p "$PORT" -o PubkeyAuthentication=no "root@${IP}" \
     "cat > /mnt/us/dashboard/photo.png && sync" < "$DIR/public/photo.png"
-  echo "Pronto! Toque na aba 'Foto' no Kindle para ver a imagem atualizada."
+  echo "Pronto! Toque no cartão do topo no Kindle para ver a imagem atualizada."
 fi

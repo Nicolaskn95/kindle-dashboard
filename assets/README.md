@@ -1,2 +1,2 @@
-# Salve sua foto de fundo aqui como wallpaper.jpg (ou wallpaper.png / wallpaper.webp)
-# e dê git push para aparecer na aba "Foto" do Kindle!
+# Salve sua foto de fundo aqui como wallpaper.jpg (ou .png / .webp)
+# e rode ./deploy-kindle.sh. Ela fica só no PC e no Kindle (ignorada pelo git).

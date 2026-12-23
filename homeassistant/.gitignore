@@ -1,0 +1,3 @@
+# Banco, credenciais e tokens do Home Assistant (este repositório é público!)
+config/
+.env

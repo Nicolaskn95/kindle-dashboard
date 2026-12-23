@@ -19,3 +19,7 @@ public/photo.png
 *.log
 .DS_Store
 Thumbs.db
+
+# Dados e recortes do ar (gerados no PC)
+public/ar/
+ha.conf

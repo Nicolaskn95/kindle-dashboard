@@ -1,0 +1,12 @@
+name: homeassistant
+
+services:
+  homeassistant:
+    container_name: homeassistant
+    image: ghcr.io/home-assistant/home-assistant:stable
+    network_mode: host # acesso pela LAN em http://<IP-do-PC>:8123 e descoberta de dispositivos
+    restart: unless-stopped
+    environment:
+      TZ: America/Sao_Paulo
+    volumes:
+      - ./config:/config
