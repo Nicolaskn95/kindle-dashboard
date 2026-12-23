@@ -1045,9 +1045,12 @@ function renderFooterBar(timeStr, onPhoto = false) {
         </svg>
         <span class="light-btn-label">Cor</span>
       </div>
+      <div class="${corCls}" style="width: 140px">
+        <span class="light-btn-label">Sair</span>
+      </div>
       <div class="${midCls}">
         <span class="footer-time">Atualizado às <span class="mono">${escapeHtml(timeStr)}</span></span>
-        <span class="footer-hint">Toque no centro para ligar/apagar</span>
+        <span class="footer-hint">Toque: liga/apaga a luz</span>
       </div>
       <div class="${btnCls}">
         <span class="light-btn-label">Luz</span>

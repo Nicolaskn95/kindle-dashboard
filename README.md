@@ -11,6 +11,8 @@ Dashboard para um **Kindle Paperwhite 4** com jailbreak, em três abas:
 > As imagens de Agenda e Clima ficam em um endereço **público** do GitHub Pages.
 > A foto e o token do Home Assistant ficam só no PC e no Kindle.
 
+No rodapé de todas as abas: luz, inversão de cores e **Sair**, que volta à biblioteca do Kindle.
+
 ## Aba do ar
 - Temperatura do quarto, alvo, umidade, consumo, modo e filtro (lidos a cada 5 min e a cada toque).
 - Ligar, desligar, −/+, 23°, 24° e WindFree (toque de novo para sair; se o ar estiver desligado, ele liga).

@@ -6,7 +6,7 @@
 #   - Ar: foto pessoal (photo.png) + dados e botões
 #   - Lê e comanda o ar pela API local do Home Assistant (dados em ha.conf)
 #   - Os valores são recortes PNG prontos (pasta ar/) colados sobre a foto
-#   - Rodapé: [ - LUZ ] | [ COR ] (inverte) | [ liga/apaga luz ] | [ LUZ + ]
+#   - Rodapé: [ - LUZ ] | [ COR ] (inverte) | [ SAIR ] | [ liga/apaga luz ] | [ LUZ + ]
 #   - Atualização OTA deste script via GitHub Pages
 # Uso: dash.sh                                   abre a tela
 #      dash.sh cmd on|off|23|24|windfree        só envia o comando (menu do KUAL)
@@ -14,7 +14,7 @@
 # ==============================================================================
 
 # Aumente a cada publicação: o OTA nunca troca este script por um mais antigo
-DASH_VERSION=3
+DASH_VERSION=4
 AUTO_UPDATE=1
 PAGES_BASE_URL="https://nicolaskn95.github.io/kindle-dashboard"
 OTA_SECONDS=1800
@@ -95,6 +95,23 @@ cleanup() {
 }
 trap cleanup INT TERM
 
+# Botão Sair: o toque envia USR1 e o processo principal religa a interface do Kindle
+exit_to_library() {
+  trap '' USR1
+  stop_touch_listener
+  log "Saindo para a biblioteca..."
+  unlock
+  rm -f "$PID_FILE" "$TOUCH_PID_FILE"
+  lipc-set-prop com.lab126.powerd preventScreenSaver 0 2>/dev/null || true
+  if ! start lab126_gui >/dev/null 2>&1 && ! initctl start lab126_gui >/dev/null 2>&1 &&
+    ! start framework >/dev/null 2>&1 && ! /etc/init.d/framework start >/dev/null 2>&1; then
+    log "AVISO: a interface não voltou; reiniciando o Kindle."
+    reboot
+  fi
+  exit 0
+}
+trap exit_to_library USR1
+
 # O laço principal e o toque desenham na mesma tela: um de cada vez
 lock() {
   I=0
@@ -152,6 +169,7 @@ sprite() {
     hum) POS="x=46,y=1280" ;;
     pow) POS="x=379,y=1280" ;;
     fil) POS="x=712,y=1246" ;;
+    exit) POS="x=420,y=1372" ;;
   esac
   FILE="$SPRITES/$1_$2.png"
   [ -f "$FILE" ] || FILE="$SPRITES/$1_na.png"
@@ -466,6 +484,11 @@ handle_touch() { # X Y
       apply_brightness $(($(get_saved_brightness) - BRIGHTNESS_STEP))
     elif [ "$1" -lt 412 ]; then
       toggle_invert
+    elif [ "$1" -lt 568 ]; then
+      sprite exit wait
+      "$FBINK_BIN" -q -s >/dev/null 2>&1
+      kill -USR1 $$ # no subshell do toque, $$ é o processo principal
+      sleep 30
     elif [ "$1" -le 826 ]; then
       toggle_light
     else
@@ -550,7 +573,7 @@ start_touch_listener() {
   fi
   log "Touch ativo em $TOUCH_DEV."
   (
-    trap - INT TERM
+    trap - INT TERM USR1
     exec 3< "$TOUCH_DEV" || exit 1
     LAST_X=-1
     LAST_Y=-1

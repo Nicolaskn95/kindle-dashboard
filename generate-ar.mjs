@@ -93,6 +93,8 @@ const SLOTS = {
   hum: { x: 46, y: 1280, w: 314, h: 56, bg: LIGHT },
   pow: { x: 379, y: 1280, w: 314, h: 56, bg: LIGHT },
   fil: { x: 712, y: 1246, w: 314, h: 92, bg: LIGHT },
+  // Aviso no lugar do botão Sair, em qualquer aba
+  exit: { x: 420, y: 1372, w: 140, h: 60, bg: DARK },
 };
 
 const CSS = `
@@ -167,6 +169,7 @@ function buildSprites() {
       confirm: button(filter('Zerar o alerta?', 'Confirmar'), true),
       na: filter('Filtro', '--'),
     },
+    exit: { wait: `<span class="label" style="color:${LIGHT}">Saindo…</span>` },
     on: toggle('Ligar'),
     off: toggle('Desligar'),
     wf: toggle('WindFree'),
@@ -197,7 +200,8 @@ function buildBackgroundHtml(wallpaperDataUri) {
       `<svg width="22" height="22" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5" fill="none" stroke="${DARK}" stroke-width="2.4"/><path d="M12 2.5 A9.5 9.5 0 0 0 12 21.5 Z" fill="${DARK}"/></svg><span class="label">Cor</span>`,
       'foot'
     )}
-    ${box({ x: 420, y: 1372, w: 398, h: 60 }, '<span class="label">Ligar / apagar luz</span>', 'foot')}
+    ${box({ x: 420, y: 1372, w: 140, h: 60 }, '<span class="label">Sair</span>', 'foot')}
+    ${box({ x: 576, y: 1372, w: 242, h: 60 }, '<span class="label">Liga / apaga luz</span>', 'foot')}
     ${box({ x: 834, y: 1372, w: 210, h: 60 }, `${luz}<span class="sign">+</span>`, 'foot')}
   `;
 }
