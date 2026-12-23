@@ -43,8 +43,8 @@ jobs:
       - name: Generate E-Ink dashboard PNGs
         env:
           GCAL_ICS_URL: ${{ secrets.GCAL_ICS_URL }}
-          LAT: '-23.5015'
-          LON: '-47.4526'
+          LAT: ${{ secrets.LAT }}
+          LON: ${{ secrets.LON }}
           LOCATION_NAME: 'Sorocaba, SP'
           TZ: 'America/Sao_Paulo'
         run: |

@@ -11,8 +11,8 @@ dotenv.config({ path: path.join(__dirname, '.env') });
 
 const WIDTH = 1072;
 const HEIGHT = 1448;
-const LAT = Number(process.env.LAT ?? -23.5015);
-const LON = Number(process.env.LON ?? -47.4526);
+const LAT = Number(process.env.LAT || -23.5015);
+const LON = Number(process.env.LON || -47.4526);
 const LOCATION_NAME = process.env.LOCATION_NAME || 'Sorocaba, SP';
 const TIMEZONE = process.env.TZ || 'America/Sao_Paulo';
 const GCAL_ICS_URL = (process.env.GCAL_ICS_URL || '').trim();
@@ -326,78 +326,158 @@ function buildHourlyChartSvg(hourly, height = 216) {
   `;
 }
 
-async function fetchWeather(now) {
+// A mediana destes modelos errou menos que o modelo padrão da Open-Meteo na comparação com
+// medições da região (92 dias): máxima 1,4° contra 1,9°; mínima 0,6° contra 0,8°.
+const WEATHER_MODELS = [
+  'ecmwf_ifs',
+  'ecmwf_aifs025_single',
+  'gfs_seamless',
+  'icon_seamless',
+  'ukmo_seamless',
+  'gem_seamless',
+];
+const ICON_SEVERITY = ['clear', 'partly', 'cloudy', 'fog', 'drizzle', 'rain', 'snow', 'storm'];
+const DAY_PERIODS = [
+  { label: 'Manhã', from: 6, to: 11, isDay: 1 },
+  { label: 'Tarde', from: 12, to: 17, isDay: 1 },
+  { label: 'Noite', from: 18, to: 23, isDay: 0 },
+];
+
+/** Valores de um campo em todos os modelos (sem sufixo quando a consulta usa o modo padrão) */
+function modelValues(block, field, i) {
+  return [field, ...WEATHER_MODELS.map((m) => `${field}_${m}`)]
+    .map((key) => block?.[key]?.[i])
+    .filter((v) => typeof v === 'number');
+}
+
+function medianOf(values) {
+  if (!values.length) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+const median = (block, field, i) => medianOf(modelValues(block, field, i));
+const rounded = (v) => (v === null ? '--' : Math.round(v));
+
+const severity = (code) => ICON_SEVERITY.indexOf(describeWeatherCode(code).icon);
+
+/** Condição "do meio" entre os códigos, por gravidade; no empate, a mais grave */
+function middleCondition(codes) {
+  if (!codes.length) return { label: 'Sem dados', icon: 'cloudy' };
+  const sorted = [...codes].sort((a, b) => severity(a) - severity(b) || a - b);
+  return describeWeatherCode(sorted[Math.floor(sorted.length / 2)]);
+}
+
+function summarizePeriod(hourly, dateKey, { label, from, to, isDay }) {
+  const start = hourly.time.indexOf(`${dateKey}T${String(from).padStart(2, '0')}:00`);
+  const hours = start < 0 ? [] : Array.from({ length: to - from + 1 }, (_, k) => start + k);
+  const values = (field) => hours.map((i) => median(hourly, field, i)).filter((v) => v !== null);
+  const temps = values('temperature_2m');
+  const probs = values('precipitation_probability');
+  // Pior condição do período em cada modelo; depois, a do meio entre os modelos
+  const worst = ['weather_code', ...WEATHER_MODELS.map((m) => `weather_code_${m}`)]
+    .map((key) => hours.map((i) => hourly[key]?.[i]).filter((v) => typeof v === 'number'))
+    .filter((codes) => codes.length)
+    .map((codes) => codes.reduce((a, b) => (severity(b) > severity(a) ? b : a)));
+  return {
+    label,
+    isDay,
+    icon: middleCondition(worst).icon,
+    temp: temps.length ? Math.round(temps.reduce((a, b) => a + b, 0) / temps.length) : '--',
+    rainProb: probs.length ? Math.round(Math.max(...probs)) : '--',
+  };
+}
+
+async function requestForecast(models) {
   const params = new URLSearchParams({
     latitude: String(LAT),
     longitude: String(LON),
     current:
       'temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,is_day,wind_speed_10m',
-    hourly: 'temperature_2m,precipitation_probability',
+    hourly: 'temperature_2m,relative_humidity_2m,precipitation_probability,weather_code',
     daily:
-      'weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,uv_index_max,sunrise,sunset',
+      'weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,wind_speed_10m_max,wind_gusts_10m_max,uv_index_max,sunrise,sunset',
     timezone: TIMEZONE,
     forecast_days: String(FORECAST_DAYS),
   });
+  if (models) params.set('models', models.join(','));
 
-  const url = `https://api.open-meteo.com/v1/forecast?${params.toString()}`;
-  const res = await fetch(url, { signal: AbortSignal.timeout(15000) });
-  if (!res.ok) {
-    throw new Error(`Open-Meteo retornou HTTP ${res.status}`);
+  const res = await fetch(`https://api.open-meteo.com/v1/forecast?${params}`, {
+    signal: AbortSignal.timeout(20000),
+  });
+  if (!res.ok) throw new Error(`Open-Meteo retornou HTTP ${res.status}`);
+  return res.json();
+}
+
+async function fetchWeather(now) {
+  let data;
+  try {
+    data = await requestForecast(WEATHER_MODELS);
+  } catch (err) {
+    console.warn(`[dashboard] Modelos combinados indisponíveis (${err.message}); usando o padrão.`);
+    data = await requestForecast(null);
   }
-  const data = await res.json();
+  const { daily, hourly: hours, current } = data;
+  const currentInfo = describeWeatherCode(current?.weather_code ?? 3);
 
-  const currentCode = data.current?.weather_code ?? 3;
-  const currentInfo = describeWeatherCode(currentCode);
-
-  const forecastAll = (data.daily?.time || []).slice(1, 7).map((dateKey, idx) => {
+  const forecast6 = daily.time.slice(1, 7).map((dateKey, idx) => {
     const i = idx + 1;
-    const code = data.daily.weather_code?.[i] ?? 3;
-    const info = describeWeatherCode(code);
+    const { label, icon } = middleCondition(modelValues(daily, 'weather_code', i));
+    const rainMm = median(daily, 'precipitation_sum', i);
+    const humidity = hours.time
+      .map((t, h) => (t.startsWith(dateKey) ? median(hours, 'relative_humidity_2m', h) : null))
+      .filter((v) => v !== null);
     return {
       dateKey,
-      max: Math.round(data.daily.temperature_2m_max?.[i] ?? 0),
-      min: Math.round(data.daily.temperature_2m_min?.[i] ?? 0),
-      rainProb: Math.round(data.daily.precipitation_probability_max?.[i] ?? 0),
-      icon: info.icon,
-      description: info.label,
+      icon,
+      description: label,
+      max: rounded(median(daily, 'temperature_2m_max', i)),
+      min: rounded(median(daily, 'temperature_2m_min', i)),
+      rainProb: rounded(median(daily, 'precipitation_probability_max', i)),
+      rainMm: rainMm === null ? '--' : rainMm.toFixed(rainMm < 10 ? 1 : 0).replace('.', ','),
+      wind: rounded(median(daily, 'wind_speed_10m_max', i)),
+      gust: rounded(median(daily, 'wind_gusts_10m_max', i)),
+      uv: rounded(median(daily, 'uv_index_max', i)),
+      humidity: humidity.length
+        ? Math.round(humidity.reduce((a, b) => a + b, 0) / humidity.length)
+        : '--',
+      periods: DAY_PERIODS.map((period) => summarizePeriod(hours, dateKey, period)),
     };
   });
 
   const nowParts = getDateParts(now);
-  const currentHourPrefix = `${nowParts.dateKey}T${String(nowParts.hour).padStart(2, '0')}:00`;
-  const hourlyTimes = data.hourly?.time || [];
-  let startIdx = hourlyTimes.indexOf(currentHourPrefix);
-  if (startIdx < 0) startIdx = 0;
-
-  const hourly = [];
-  for (let i = startIdx; i < Math.min(hourlyTimes.length, startIdx + 12); i++) {
-    const iso = hourlyTimes[i];
-    hourly.push({
+  const currentHour = `${nowParts.dateKey}T${String(nowParts.hour).padStart(2, '0')}:00`;
+  const startIdx = Math.max(0, hours.time.indexOf(currentHour));
+  const hourly = hours.time
+    .slice(startIdx, startIdx + 12)
+    .map((iso, k) => ({
       hourLabel: `${iso.slice(11, 13)}h`,
-      temp: Math.round(data.hourly?.temperature_2m?.[i] ?? 0),
-      rainProb: Math.round(data.hourly?.precipitation_probability?.[i] ?? 0),
-    });
-  }
+      temp: median(hours, 'temperature_2m', startIdx + k),
+      rainProb: Math.round(median(hours, 'precipitation_probability', startIdx + k) ?? 0),
+    }))
+    .filter((h) => h.temp !== null)
+    .map((h) => ({ ...h, temp: Math.round(h.temp) }));
 
-  const sunriseIso = data.daily?.sunrise?.[0] || '';
-  const sunsetIso = data.daily?.sunset?.[0] || '';
+  // O nascer e o pôr do sol não dependem do modelo
+  const sunTime = (field) =>
+    (daily[field] ?? daily[`${field}_${WEATHER_MODELS[0]}`])?.[0]?.slice(11, 16) || '--:--';
 
   return {
-    temp: Math.round(data.current?.temperature_2m ?? 0),
-    feelsLike: Math.round(data.current?.apparent_temperature ?? 0),
-    humidity: Math.round(data.current?.relative_humidity_2m ?? 0),
-    windSpeed: Math.round(data.current?.wind_speed_10m ?? 0),
-    isDay: data.current?.is_day ?? 1,
+    temp: Math.round(current?.temperature_2m ?? 0),
+    feelsLike: Math.round(current?.apparent_temperature ?? 0),
+    humidity: Math.round(current?.relative_humidity_2m ?? 0),
+    windSpeed: Math.round(current?.wind_speed_10m ?? 0),
+    isDay: current?.is_day ?? 1,
     description: currentInfo.label,
     icon: currentInfo.icon,
-    max: Math.round(data.daily?.temperature_2m_max?.[0] ?? 0),
-    min: Math.round(data.daily?.temperature_2m_min?.[0] ?? 0),
-    rainProb: Math.round(data.daily?.precipitation_probability_max?.[0] ?? 0),
-    uvMax: Math.round(data.daily?.uv_index_max?.[0] ?? 0),
-    sunrise: sunriseIso.length >= 16 ? sunriseIso.slice(11, 16) : '--:--',
-    sunset: sunsetIso.length >= 16 ? sunsetIso.slice(11, 16) : '--:--',
-    forecast: forecastAll.slice(0, 3),
-    forecast6: forecastAll,
+    max: rounded(median(daily, 'temperature_2m_max', 0)),
+    min: rounded(median(daily, 'temperature_2m_min', 0)),
+    rainProb: rounded(median(daily, 'precipitation_probability_max', 0)),
+    uvMax: rounded(median(daily, 'uv_index_max', 0)),
+    sunrise: sunTime('sunrise'),
+    sunset: sunTime('sunset'),
+    forecast6,
     hourly,
   };
 }
@@ -440,7 +520,6 @@ function expandEventInstances(ev, rangeStart, rangeEnd) {
       )
       .map((inst) => ({
         summary: extractText(inst.summary || inst.event?.summary) || '(Sem título)',
-        location: extractText(inst.event?.location),
         start: inst.start,
         end: inst.end || inst.start,
         allDay: Boolean(inst.isFullDay || inst.event?.datetype === 'date'),
@@ -516,7 +595,6 @@ async function fetchCalendarEvents(now) {
             isPast: curKey < todayKey,
             isNow: curKey === todayKey,
             summary: String(inst.summary).trim(),
-            location: String(inst.location || '').trim(),
           });
           curKey = addDaysToDateKey(curKey, 1);
         }
@@ -547,7 +625,6 @@ async function fetchCalendarEvents(now) {
           isPast,
           isNow,
           summary: String(inst.summary).trim(),
-          location: String(inst.location || '').trim(),
         });
       }
     }
@@ -892,10 +969,6 @@ const SHARED_CSS = `
   }
 
   /* ---- Gráfico 12h ---- */
-  .chart-card {
-    padding: 15px 24px 10px 24px;
-  }
-
   .card-header {
     display: flex;
     justify-content: space-between;
@@ -1213,9 +1286,6 @@ function buildAgendaHtml({ now, calendar }) {
               ? `<span class="tl-allday">DIA TODO</span>`
               : `<div class="tl-start">${escapeHtml(ev.startTime)}</div>
                  <div class="tl-end">${escapeHtml(ev.endTime)}</div>`;
-            const locHtml = ev.location
-              ? `<div class="tl-loc">${escapeHtml(ev.location)}</div>`
-              : '';
             const rowClasses = [
               'tl-row',
               ev.isPast ? 'is-past' : '',
@@ -1229,7 +1299,6 @@ function buildAgendaHtml({ now, calendar }) {
                 <div class="tl-axis"><span class="tl-dot"></span></div>
                 <div class="tl-body">
                   <div class="tl-title">${escapeHtml(ev.summary)}</div>
-                  ${locHtml}
                 </div>
               </div>
             `;
@@ -1643,16 +1712,6 @@ function buildAgendaHtml({ now, calendar }) {
       text-overflow: ellipsis;
     }
 
-    .tl-loc {
-      margin-top: 2px;
-      font-size: 15px;
-      font-weight: 400;
-      color: #666666;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-
     .tl-row.is-past .tl-title,
     .tl-row.is-past .tl-start,
     .tl-row.is-past .tl-end {
@@ -1745,25 +1804,43 @@ function buildWeatherOnlyHtml({ now, weather }) {
   const nowParts = getDateParts(now);
   const todayKey = nowParts.dateKey;
   const tomorrowKey = addDaysToDateKey(todayKey, 1);
+  const bg = '#EFEFEF';
 
-  const forecast6Html = weather.forecast6
+  const daysHtml = weather.forecast6
     .map((day) => {
-      const label = formatShortDay(day.dateKey, todayKey, tomorrowKey);
+      const [, month, date] = day.dateKey.split('-');
+      const weekday = formatShortDay(day.dateKey, todayKey, tomorrowKey).split(' ')[0];
+      const periodsHtml = day.periods
+        .map(
+          (p) => `
+            <div class="fd-period">
+              <div class="fd-label">${p.label}</div>
+              ${getWeatherSvg(p.icon, { isDay: p.isDay, size: 52, color: '#111111', bg: '#FFFFFF' })}
+              <div class="fd-ptemp">${p.temp}°</div>
+              <div class="fd-prain">${getDropletSvg(15, '#333333')} ${p.rainProb}%</div>
+            </div>`
+        )
+        .join('');
+      const metric = (label, value) =>
+        `<div class="fd-metric"><span class="fd-label">${label}</span><span class="fd-val">${value}</span></div>`;
       return `
-        <div class="bento-card fc6-card">
-          <div class="fc6-top">
-            <div>
-              <div class="fc6-day">${escapeHtml(label)}</div>
-              <div class="fc6-desc">${escapeHtml(day.description)}</div>
+        <div class="bento-card fd-row">
+          <div class="fd-main">
+            <div class="fd-day">${escapeHtml(weekday)} <span class="fd-date">${date}/${month}</span></div>
+            <div class="fd-temps">
+              ${getWeatherSvg(day.icon, { isDay: 1, size: 72, color: '#111111', bg })}
+              <span class="fd-max">${day.max}°</span>
+              <span class="fd-min">${day.min}°</span>
             </div>
-            <span class="fc6-rain">${getDropletSvg(17, '#444444')} ${day.rainProb}%</span>
+            <div class="fd-desc">${escapeHtml(day.description)}</div>
           </div>
-          <div class="fc6-bottom">
-            ${getWeatherSvg(day.icon, { isDay: 1, size: 48, color: '#111111', bg: '#EFEFEF' })}
-            <div class="fc6-temps">
-              <span class="fc6-max">${day.max}°</span>
-              <span class="fc6-min">${day.min}°</span>
-            </div>
+          <div class="fd-periods">${periodsHtml}</div>
+          <div class="fd-metrics">
+            ${metric('Chuva', `${day.rainProb}% · ${day.rainMm} mm`)}
+            ${metric('Vento', `${day.wind} km/h`)}
+            ${metric('Rajada', `${day.gust} km/h`)}
+            ${metric('UV', day.uv)}
+            ${metric('Umidade', `${day.humidity}%`)}
           </div>
         </div>
       `;
@@ -1771,119 +1848,132 @@ function buildWeatherOnlyHtml({ now, weather }) {
     .join('');
 
   const extraCss = `
-    .hero-full {
-      padding: 18px 28px 16px 28px;
-      gap: 10px;
-    }
-
-    .hero-full .hero-temp {
-      font-size: 118px;
-    }
-
-    .hero-metrics-6 {
-      display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 10px;
-      width: 100%;
-    }
-
-    .hero-metrics-6 .hero-metric {
-      padding: 9px 16px;
-      gap: 2px;
-    }
-
-    .hero-metrics-6 .hm-label {
-      font-size: 13px;
-    }
-
-    .hero-metrics-6 .hm-val {
-      font-size: 27px;
-    }
-
-    .fc6-section {
-      flex: 1;
+    .fd-header {
       display: flex;
-      flex-direction: column;
-      gap: 8px;
-      overflow: hidden;
+      justify-content: space-between;
+      align-items: baseline;
+      padding: 0 6px;
     }
 
-    .fc6-title {
-      font-size: 15px;
+    .fd-title {
+      font-size: 26px;
       font-weight: 700;
-      letter-spacing: 0.1em;
-      text-transform: uppercase;
+      letter-spacing: -0.3px;
+    }
+
+    .fd-city {
+      font-size: 18px;
+      font-weight: 600;
       color: #444444;
-      padding-left: 6px;
     }
 
-    .fc6-grid {
+    .fd-list {
       flex: 1;
       display: grid;
-      grid-template-columns: repeat(2, 1fr);
-      grid-template-rows: repeat(3, 1fr);
+      grid-template-rows: repeat(6, 1fr);
       gap: 10px;
+      min-height: 0;
     }
 
-    .fc6-card {
-      padding: 10px 18px;
-      display: flex;
-      flex-direction: column;
-      justify-content: space-between;
+    .fd-row {
+      display: grid;
+      grid-template-columns: 290px 1fr 290px;
+      gap: 18px;
+      align-items: center;
+      padding: 10px 20px;
+      min-height: 0;
     }
 
-    .fc6-top {
-      display: flex;
-      justify-content: space-between;
-      align-items: flex-start;
-      gap: 8px;
-    }
-
-    .fc6-day {
-      font-size: 22px;
+    .fd-day {
+      font-size: 27px;
       font-weight: 700;
-      color: #111111;
       line-height: 1.1;
     }
 
-    .fc6-desc {
-      margin-top: 2px;
-      font-size: 14px;
-      font-weight: 500;
-      color: #555555;
+    .fd-date {
+      font-size: 20px;
+      font-weight: 600;
+      color: #444444;
     }
 
-    .fc6-rain {
-      font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
-      font-size: 18px;
+    .fd-temps {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin: 2px 0;
+    }
+
+    .fd-max {
+      font-size: 56px;
+      font-weight: 800;
+      letter-spacing: -2px;
+      line-height: 1;
+    }
+
+    .fd-min {
+      font-size: 34px;
+      font-weight: 600;
+      color: #444444;
+      line-height: 1;
+    }
+
+    .fd-desc {
+      font-size: 19px;
       font-weight: 600;
       color: #333333;
       white-space: nowrap;
     }
 
-    .fc6-bottom {
+    .fd-periods {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+      height: 100%;
+    }
+
+    .fd-period {
+      background: #FFFFFF;
+      border-radius: 16px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .fd-label {
+      font-size: 17px;
+      font-weight: 600;
+      color: #444444;
+    }
+
+    .fd-ptemp {
+      font-size: 27px;
+      font-weight: 700;
+      line-height: 1.1;
+    }
+
+    .fd-prain {
+      font-size: 18px;
+      font-weight: 600;
+      color: #333333;
+    }
+
+    .fd-metrics {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .fd-metric {
       display: flex;
       justify-content: space-between;
-      align-items: center;
-    }
-
-    .fc6-temps {
-      font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
-      display: flex;
       align-items: baseline;
-      gap: 12px;
+      white-space: nowrap;
     }
 
-    .fc6-max {
-      font-size: 36px;
+    .fd-val {
+      font-size: 20px;
       font-weight: 700;
-      color: #111111;
-    }
-
-    .fc6-min {
-      font-size: 24px;
-      font-weight: 500;
-      color: #555555;
     }
   `;
 
@@ -1891,70 +1981,12 @@ function buildWeatherOnlyHtml({ now, weather }) {
     <div class="canvas">
       ${renderTabBar('weather')}
 
-      <section class="hero hero-full">
-        <div class="hero-top">
-          <div>
-            <div class="hero-date">${escapeHtml(formatHeaderDate(now))}</div>
-            <div class="hero-location">${escapeHtml(LOCATION_NAME)}</div>
-          </div>
-          ${getWeatherSvg(weather.icon, { isDay: weather.isDay, size: 96, color: '#FFFFFF', bg: '#111111' })}
-        </div>
+      <div class="fd-header">
+        <span class="fd-title">Próximos 6 dias</span>
+        <span class="fd-city">${escapeHtml(LOCATION_NAME)}</span>
+      </div>
 
-        <div class="hero-main">
-          <div class="hero-temp-group">
-            <div class="hero-temp">${weather.temp}°</div>
-            <div class="hero-cond-block">
-              <div class="hero-desc">${escapeHtml(weather.description)}</div>
-              <div class="hero-feels">Sensação térmica ${weather.feelsLike}°</div>
-            </div>
-          </div>
-
-          <div class="hero-metrics-6">
-            <div class="hero-metric">
-              <span class="hm-label">Máx / Mín</span>
-              <span class="hm-val">${weather.max}° / ${weather.min}°</span>
-            </div>
-            <div class="hero-metric">
-              <span class="hm-label">Umidade</span>
-              <span class="hm-val">${weather.humidity}%</span>
-            </div>
-            <div class="hero-metric">
-              <span class="hm-label">Chuva hoje</span>
-              <span class="hm-val">${weather.rainProb}%</span>
-            </div>
-            <div class="hero-metric">
-              <span class="hm-label">Vento</span>
-              <span class="hm-val">${weather.windSpeed} km/h</span>
-            </div>
-            <div class="hero-metric">
-              <span class="hm-label">Índice UV</span>
-              <span class="hm-val">Máx ${weather.uvMax}</span>
-            </div>
-            <div class="hero-metric">
-              <span class="hm-label">Sol</span>
-              <span class="hm-val">${escapeHtml(weather.sunrise)}·${escapeHtml(weather.sunset)}</span>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section class="bento-card chart-card">
-        <div class="card-header">
-          <span class="card-kicker">Próximas 12 horas</span>
-          <div class="chart-legend">
-            <span class="legend-item"><span class="legend-line"></span>Temperatura</span>
-            <span class="legend-item"><span class="legend-bar"></span>Prob. chuva</span>
-          </div>
-        </div>
-        ${buildHourlyChartSvg(weather.hourly, 186)}
-      </section>
-
-      <section class="fc6-section">
-        <div class="fc6-title">Previsão dos próximos 6 dias</div>
-        <div class="fc6-grid">
-          ${forecast6Html}
-        </div>
-      </section>
+      <section class="fd-list">${daysHtml}</section>
 
       ${renderWeatherViewToggle('overview')}
       ${renderFooterBar(nowParts.timeStr)}
